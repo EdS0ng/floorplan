@@ -18,6 +18,7 @@ import { buildPlanHealth } from './lib/blueprint.mjs';
 import { buildScreens } from './lib/screens.mjs';
 import { writeClaudeMd } from './lib/claudemd.mjs';
 import { detectAgent } from './lib/agent.mjs';
+import { prepareModel, checkModel, nodeFields, metaModel } from './lib/model.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, '..');
@@ -117,6 +118,7 @@ const scrubFields = (obj, keys, file, where) => {
   if (Array.isArray(arch.flows)) arch.flows.forEach((f, i) => { scrubFields(f, ['title', 'description'], A, `flows[${i}]`); if (Array.isArray(f?.steps)) f.steps.forEach((s, j) => scrubFields(s, ['note'], A, `flows[${i}].steps[${j}]`)); });
   if (Array.isArray(arch.tour)) arch.tour.forEach((s, i) => scrubFields(s, ['title', 'note'], A, `tour[${i}]`));
   if (Array.isArray(arch.annotations)) arch.annotations.forEach((a, i) => scrubFields(a, ['note', 'tags'], A, `annotations[${i}]`));
+  if (Array.isArray(arch.lanes)) arch.lanes.forEach((l, i) => scrubFields(l, ['label'], A, `lanes[${i}]`)); // fp2
 }
 // what the scan read from the code: comments and docstrings, and a blueprint's names and descriptions from plan.json
 for (const f of scan.files || []) {
@@ -160,6 +162,11 @@ const audience = AUDIENCES.includes(arch.audience) ? arch.audience : 'everyone';
 const editor = editorTemplate(arch.editor);
 if (editor.error) err(`editor ${editor.error}`);
 
+// fp2: a map that declares "lanes" uses the model in lib/model.mjs. A node with a lane and no kind takes the
+// lane's kind here, before the kind check below.
+const model = prepareModel(arch, { nodeKinds: NODE_KINDS, didYouMean });
+model.errors.forEach(err);
+
 const byId = new Map();
 nodes.forEach((n, i) => {
   const where = `nodes[${i}]${n?.id ? ` ("${n.id}")` : ''}`;
@@ -170,7 +177,8 @@ nodes.forEach((n, i) => {
   if (byId.has(n.id)) err(`${where}.id duplicates an earlier node`);
   byId.set(n.id, n);
   if (!isStr(n.label)) err(`${where}.label is required`);
-  if (!NODE_KINDS.includes(n.kind)) err(`${where}.kind "${n.kind}" must be one of ${NODE_KINDS.join(', ')}${didYouMean(String(n.kind), NODE_KINDS)}`);
+  // fp2: kindPending, a node whose lane could not give it a kind is reported where the lane is
+  if (!NODE_KINDS.includes(n.kind) && !model.kindPending.has(n)) err(`${where}.kind "${n.kind}" must be one of ${NODE_KINDS.join(', ')}${didYouMean(String(n.kind), NODE_KINDS)}`);
   for (const k of ['paths', 'exclude', 'packages', 'hosts', 'tags']) if (n[k] !== undefined && !isStrArr(n[k])) err(`${where}.${k} must be an array of strings`);
   if (n.kind === 'external' && n.paths?.length) warn(`${where} is external but has paths; external nodes normally own no files`);
 });
@@ -191,6 +199,8 @@ const depth = (id, seen = new Set()) => {
   return d;
 };
 ids.forEach((id) => depth(id));
+// fp2: lane, role and level on each node, now that ids and parents are known
+{ const m = checkModel(model, nodes, { didYouMean }); m.errors.forEach(err); m.warnings.forEach(warn); }
 
 // ---------- files ----------
 const filesAll = scan.files;
@@ -564,6 +574,7 @@ const graph = {
   meta: {
     generatedAt: new Date().toISOString(), scanAt: scan.generatedAt, rootName: scan.rootName, root: scan.root,
     audience, agent,
+    ...(model.on ? { model: metaModel(model) } : {}), // fp2
     ...(editor.template ? { editor: editor.template } : {}),
     ...(scan.blueprint ? { blueprint: { source: scan.blueprint.source, stack: scan.blueprint.stack, assumptions: scan.blueprint.assumptions } } : {}),
     repos: scan.repos.map(({ path: p, name, branch, head, remote }) => ({ path: p, name, branch, head, remote })),
@@ -575,6 +586,7 @@ const graph = {
       id: n.id, parent: n.parent || null, label: n.label, kind: n.kind, summary: n.summary || '', details: n.details || '',
       tags: n.tags || [], paths: n.paths || [], packages: n.packages || [], hosts: n.hosts || [],
       stats: { ...stats.get(n.id), repos: [...stats.get(n.id).repos] },
+      ...nodeFields(model, n), // fp2: level, role and lane
     })),
     ...(unassigned.length ? [{ id: 'unassigned', parent: null, label: 'Unassigned', kind: 'misc', summary: 'Files no node claims. Add globs in architecture.json to place them.', details: '', tags: [], paths: [], packages: [], hosts: [], stats: { ...stats.get('unassigned'), repos: [...stats.get('unassigned').repos] } }] : []),
   ],

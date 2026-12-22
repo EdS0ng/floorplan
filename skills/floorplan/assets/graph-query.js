@@ -20,8 +20,10 @@ function createGraphQuery(G) {
     if (id.startsWith('s:')) return owners('f:' + id.slice(2).replace(/#\d+$/, ''));
     return [];
   }
+  // fp2: a node's level, role and lane, on a map whose architecture.json declares lanes (nothing otherwise)
+  const modelOf = (n) => ({ ...(n?.level ? { level: n.level } : {}), ...(n?.lane ? { lane: n.lane } : {}), ...(n?.role ? { role: n.role } : {}) });
   function brief(id) {
-    if (id.startsWith('n:')) { const n = nodes.get(id.slice(2)); return n && { id, type: n.kind === 'external' ? 'external' : 'module', name: n.label, description: n.summary || '' }; }
+    if (id.startsWith('n:')) { const n = nodes.get(id.slice(2)); return n && { id, type: n.kind === 'external' ? 'external' : 'module', name: n.label, description: n.summary || '', ...modelOf(n) }; }
     if (id.startsWith('f:')) { const f = files.get(id.slice(2)); return f && { id, type: 'file', name: f.name, description: f.d || '', path: f.p }; }
     if (id.startsWith('r:')) { const r = routes[+id.slice(2)]; return r && { id, type: 'endpoint', name: r.name, description: r.d || '', path: `${r.m} ${r.p}` }; }
     if (id.startsWith('s:')) {
@@ -104,7 +106,7 @@ function createGraphQuery(G) {
       const n = nodes.get(id.slice(2));
       if (n.details) res.details = n.details;
       res.size = { files: n.stats.files, loc: n.stats.loc };
-      res.children = (kidsOf.get(n.id) || []).map((k) => ({ id: 'n:' + k, name: nodes.get(k).label, description: nodes.get(k).summary || '' }));
+      res.children = (kidsOf.get(n.id) || []).map((k) => ({ id: 'n:' + k, name: nodes.get(k).label, description: nodes.get(k).summary || '', ...modelOf(nodes.get(k)) })); // fp2: modelOf
       const fl = G.files.filter((f) => owners('f:' + f.p).includes(n.id)).sort((a, z) => z.loc - a.loc);
       res.files = fl.slice(0, 12).map((f) => ({ id: 'f:' + f.p, name: f.name, description: f.d || '' }));
       if (fl.length > 12) res.moreFiles = fl.length - 12;
@@ -166,7 +168,8 @@ function createGraphQuery(G) {
   function overview() {
     return {
       project: G.project.name, summary: G.project.summary || '',
-      systems: G.nodes.filter((n) => !n.parent).map((n) => ({ id: 'n:' + n.id, name: n.label, kind: n.kind, description: n.summary || '', modules: (kidsOf.get(n.id) || []).map((k) => `n:${k} ${nodes.get(k).label}`) })),
+      ...(G.meta?.model ? { lanes: (G.meta.model.lanes || []).map((l) => ({ id: l.id, name: l.label, kind: l.kind })) } : {}), // fp2: the lanes, callers first
+      systems: G.nodes.filter((n) => !n.parent).map((n) => ({ id: 'n:' + n.id, name: n.label, kind: n.kind, ...modelOf(n), description: n.summary || '', modules: (kidsOf.get(n.id) || []).map((k) => `n:${k} ${nodes.get(k).label}`) })), // fp2: modelOf
       flows: (G.flows || []).map((f) => ({ title: f.title, steps: f.steps.map((s) => `${s.ref} ${s.note}`) })),
       counts: { files: G.files.length, endpoints: routes.length },
       ...(G.recent ? { recentWork: (G.recent.tasks || []).map((t, ti) => ({ title: t.title, request: t.request, summary: t.summary, changed: G.recent.items.filter((x) => x.task === ti).map((x) => `${x.id} ${x.note}`) })) } : {}),

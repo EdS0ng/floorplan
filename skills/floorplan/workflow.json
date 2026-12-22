@@ -323,9 +323,11 @@
         "audience": { "type": "string", "enum": ["everyone", "developers"] },
         "include": { "type": "array", "items": { "type": "string", "enum": ["code", "config", "docs"] } },
         "ignore": { "type": "array", "items": { "type": "string" } },
-        "nodes": {
+        "git": { "type": "string", "enum": ["authored"], "description": "fp2: keep the files people write in git" },
+        "lanes": {
           "type": "array",
           "minItems": 1,
+          "description": "fp2: where code runs, in order from callers to callees. Declaring lanes turns on lane, role and level for the nodes.",
           "items": {
             "type": "object",
             "required": ["id", "label", "kind"],
@@ -333,7 +335,32 @@
             "properties": {
               "id": { "type": "string", "pattern": "^[A-Za-z0-9_.\\-]+$" },
               "label": { "type": "string", "minLength": 1 },
-              "kind": { "type": "string", "enum": ["ui", "service", "worker", "library", "feature", "data", "config", "test", "script", "infra", "external"] },
+              "kind": { "type": "string", "enum": ["ui", "service", "worker", "library", "feature", "data", "config", "test", "script", "infra"], "description": "the kind of a node in this lane that has no kind of its own" }
+            }
+          }
+        },
+        "tests": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "fp2: which files are tests, on top of the usual names",
+          "properties": {
+            "patterns": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9_.\\-]+$" },
+              "label": { "type": "string", "minLength": 1 },
+              "kind": { "type": "string", "enum": ["ui", "service", "worker", "library", "feature", "data", "config", "test", "script", "infra", "external"], "description": "fp2: every node needs one, except a node with a lane, which takes the lane's kind when it has none" },
+              "lane": { "type": "string", "description": "fp2: the id of one of the lanes. Only on a map that declares lanes." },
+              "role": { "type": "string", "enum": ["product", "shared", "root", "tooling"], "description": "fp2: a node without one takes its parent's, and product at the top. Only on a map that declares lanes." },
+              "level": { "type": "string", "enum": ["system", "domain", "module"], "description": "fp2: leave it out, the build works it out from the parent. Set it only when that is wrong. Only on a map that declares lanes." },
               "parent": { "type": "string" },
               "summary": { "type": "string", "description": "one sentence: what it is responsible for. Every node should have one." },
               "details": { "type": "string" },
