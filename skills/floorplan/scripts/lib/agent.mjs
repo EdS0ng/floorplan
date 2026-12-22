@@ -9,6 +9,7 @@ import { isUnattended } from './common.mjs';
 const DETECT = {
   claude: () => false, // the default
   codex: (env) => !!(env.CODEX_THREAD_ID || env.CODEX_SESSION_ID),
+  pi: (env) => env.AI_AGENT === 'pi', // fp2: the Pi coding agent. Exactly "pi": Claude Code sets AI_AGENT too, to claude-code_…
   none: () => false, // only when asked for, or in unattended mode
 };
 export const AGENTS = Object.keys(DETECT);
