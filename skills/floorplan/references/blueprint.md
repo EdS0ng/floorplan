@@ -4,7 +4,7 @@ A blueprint is the same map, drawn from a plan instead of code. Someone has a PR
 
 You write two files in `floorplan/`:
 - `plan.json`: the files, endpoints and connections the system would have (this file).
-- `architecture.json`: the parts, outside services, flows and tour, exactly as for a code map ([schema.md](schema.md)).
+- `architecture.json`: the parts, outside services, flows and tour, as for a code map ([schema.md](schema.md)), except that it leaves out `git`: a blueprint stays out of git. Declare `lanes` all the same, so the map of the real code can use the file later. The blueprint's own boards don't draw them.
 
 `plan.mjs` turns `plan.json` into the scan `build.mjs` expects, so everything after that works as for real code. Cards are drawn with dashed outlines and a **Blueprint** label, Health becomes a **design review** of the plan, and every part has a **Build this with Claude** (or Codex) button with a ready request to build it.
 

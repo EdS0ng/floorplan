@@ -1,8 +1,8 @@
 # architecture.json schema
 
-`floorplan/architecture.json` describes the structure: subsystems, modules, external services, flows. Names and descriptions for individual files and routes go in `floorplan/descriptions/*.json` instead (see [writing-descriptions.md](writing-descriptions.md)). They're kept separate so parallel agents can write them without conflicts. `build.mjs` checks both against the scan and reports problems by field.
+`floorplan/architecture.json` describes the structure: systems, domains, modules, outside services, flows. How to choose them is in [choosing-boundaries.md](choosing-boundaries.md). Names and descriptions for individual files and routes go in `floorplan/descriptions/*.json` instead (see [writing-descriptions.md](writing-descriptions.md)). They're kept separate so parallel agents can write them without conflicts. `build.mjs` checks both against the scan and reports problems by field.
 
-Contents: [Top level](#top-level) · [nodes](#nodes) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Full example](#full-example)
+Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#tests) · [nodes](#nodes) · [lane, role and level](#lane-role-and-level) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Full example](#full-example)
 
 ## Top level
 
@@ -10,7 +10,10 @@ Contents: [Top level](#top-level) · [nodes](#nodes) · [Assignment rules](#how-
 |---|---|---|---|
 | `$schema` | `"floorplan/architecture@1"` | no | marker |
 | `project` | object | yes | `name` (string, required), `summary` (1–3 sentences), `entrypoints` (file paths) |
-| `nodes` | array | yes | subsystems and modules. See below |
+| `git` | `"authored"` | no | which of the map's files git keeps. New maps set it. See [git](#git) |
+| `lanes` | array | no | where the code runs, callers first. New maps declare it. It turns on `lane`, `role`, `level` and `tests`. See [lanes](#lanes) |
+| `tests` | object | no | extra test file names: `{ "patterns": ["**/*.sample-data.ts"] }`. Only with `lanes`. See [tests](#tests) |
+| `nodes` | array | yes | systems, domains, modules and outside services. See [nodes](#nodes) |
 | `edges` | array | no | connections the scanner can't see |
 | `annotations` | array | no | notes pinned to specific files |
 | `flows` | array | no | guided walkthroughs through the board |
@@ -20,36 +23,105 @@ Contents: [Top level](#top-level) · [nodes](#nodes) · [Assignment rules](#how-
 | `ignore` | string[] | no | globs for files to leave off the board entirely (generated code, vendored libs, fixtures) |
 | `editor` | string | no | the editor **Open in editor** opens. Default VS Code. A name (`vscode`, `vscode-insiders`, `vscodium`, `cursor`, `windsurf`, `zed`, `idea`, `phpstorm`) or a link with `{path}`, `{line}` and `{column}` in an editor's own scheme, like `"zed://file/{path}:{line}"`. Set it only when the user says which editor they use |
 
+Keep every key you find when you change an existing file. Leaving `git` out puts the whole folder back out of git at the next build, which doesn't count that as an error.
+
+## git
+
+`"git": "authored"` leaves the files people write for git to track: `architecture.json`, `custom-flows.json`, `health-dismissed.json`, and the JSON files in `descriptions/` and `plans/`, next to the folder's own `.gitignore`. Everything generated stays ignored, and so does `recent-work.json`. The build writes the `.gitignore`; it never commits anything.
+
+- `"authored"` is the only value. Anything else is a build error: `git "all" must be "authored" (keep the files people write in git), or left out to keep the whole map folder out of git`.
+- Without the key, the folder ignores itself and nothing in it reaches git.
+- It works with or without `lanes`.
+- Leave it out of a blueprint: `plan.json` isn't one of the files git keeps, and the map can't be drawn without it.
+
+## lanes
+
+```json
+"lanes": [
+  { "id": "web", "label": "Storefront", "kind": "ui" },
+  { "id": "api", "label": "Server", "kind": "service" },
+  { "id": "shared", "label": "Shared code", "kind": "library" }
+]
+```
+
+A lane is a place code runs. List them once, in order from callers to callees: a board of modules draws one column per lane, in this order.
+
+| field | meaning |
+|---|---|
+| `id` | what a node's `lane` names. Unique; letters, digits, `_ - .` |
+| `label` | the column's name on the board |
+| `kind` | the kind of a node in this lane that has none of its own. Any node kind but `external` |
+
+All three are required, and the list can't be empty (`lanes must be a non-empty array of { id, label, kind }`).
+
+A map without `lanes` still builds, the older way: no levels, roles or columns, and tests are ordinary files. On such a map `lane`, `role`, `level` and `tests` are errors, e.g. `nodes[7] ("shop.orders") has lane and role, but architecture.json declares no "lanes".`
+
+## tests
+
+On a map with lanes a test file isn't a card. It belongs to the module it tests and is counted there ("3 tests"), and its links are kept off the boards.
+
+These names are tests already: `*.test.*`, `*.spec.*`, anything in a folder called `test`, `tests`, `__tests__`, `spec`, `e2e` or ending in `Tests`, `test_*.py`, `*_test.py`, `conftest.py`, `*_test.go`, `*_spec.rb` and `*_test.rb`. `tests.patterns` adds the project's own names (sample data, mocks, stories), as globs. It only adds: nothing turns a built-in name off. `patterns` is the only key `tests` takes.
+
+Each test file gets its module by the first rule that applies:
+1. **By glob.** A module's `paths` claim it. A glob always wins. A domain or system with no smaller parts counts as a module here.
+2. **By imports.** The module that owns most of the files it imports.
+3. **By directory.** The module with the most code in the nearest folder.
+
+The build reports it, and lists every file it placed by rule 2 or 3:
+
+```
+TESTS  3 of 3 test files placed (1 by glob, 2 by imports) · 3 links kept off the map
+  shop-api/tests/orders.test.ts → shop.orders.server  (by imports: 1 of the 1 file it imports)
+```
+
+To move a test, name it in the `paths` of the right module.
+
 ## nodes
 
 Each node is a chip on the board. Hierarchy comes from `parent`. A node with no parent sits on the top-level board.
 
 | field | type | meaning |
 |---|---|---|
-| `id` | string | unique; letters, digits, `_ - .`. Convention: dotted by parent (`api.orders`) |
-| `label` | string | short display name ("Orders API") |
-| `kind` | enum | `ui` `service` `worker` `library` `feature` `data` `config` `test` `script` `infra` `external` |
+| `id` | string | unique; letters, digits, `_ - .`. Convention: dotted by parent (`shop.orders.server`) |
+| `label` | string | short display name ("Order handling") |
+| `kind` | enum | `ui` `service` `worker` `library` `feature` `data` `config` `test` `script` `infra` `external`. Required, except on a node with a `lane`, which takes the lane's kind |
+| `lane` | string | the id of the lane it runs in. Required on a node that has `paths` and no smaller parts, unless its role is `tooling` |
+| `role` | enum | `product` (the default) `shared` `root` `tooling`. Inherited by the nodes below |
+| `level` | enum | `system` `domain` `module`. Leave it out: the build works it out from the parent |
 | `parent` | string | id of the enclosing node |
 | `summary` | string | one sentence: what it's responsible for |
 | `details` | string | optional longer notes; blank lines separate paragraphs |
 | `paths` | string[] | globs claiming files (see below) |
-| `exclude` | string[] | globs to carve files back out of `paths`. **Inherited by all descendants**, e.g. `"exclude": ["**/*.test.tsx"]` on a frontend node keeps co-located tests out of every child, so a separate Tests node can claim them |
+| `exclude` | string[] | globs to carve files back out of `paths`. **Inherited by all descendants**, e.g. `"exclude": ["**/*.generated.ts"]` on a system keeps generated files out of every part of it. Not for tests on a map with lanes: they find their module by themselves |
 | `packages` | string[] | **external nodes:** package names this node stands for, e.g. `"stripe"`, `"npm:@stripe/*"`, `"pypi:sqlalchemy"`. Imports of them become edges to this node |
 | `hosts` | string[] | **external nodes:** hostnames called from code, e.g. `"api.stripe.com"`, `"*.squareup.com"`. Calls become `http` edges |
 | `tags` | string[] | free-form, shown in the panel |
 
 Kinds, briefly:
 - `ui`: frontends and apps
-- `service`: a deployable server
+- `service`: a deployable server, or a system with one inside
 - `worker`: background jobs and queues
 - `library`: shared code
-- `feature`: a vertical slice inside a service or UI
+- `feature`: a domain, or a vertical slice inside a service or UI
 - `data`: models, migrations, the DB layer
 - `config`
-- `test`
+- `test`: a tests node, on a map without lanes only
 - `script`: one-off and ops scripts
 - `infra`: deploy, CI, IaC
 - `external`: databases and third-party APIs. These own no files.
+
+Give systems and domains `service`, `feature` or `library`. The Health check and Screens read a node's kind together with the kinds of everything above it, so `ui` on a system makes them treat its server code as browser code, and `data` or `test` on a domain colours every file in it.
+
+### lane, role and level
+
+Only on a map that declares `lanes`. [choosing-boundaries.md](choosing-boundaries.md) says how to choose them; this is what the build enforces.
+
+- **`lane`** must be one of the declared ids. A node with `paths` and no children needs one: `nodes[10] ("shop.reports") owns files and has no smaller parts, so it needs a lane: one of web, api, shared. (A node with the role "tooling" needs none.)` A node with children needs none.
+- **`role`** comes from the node, else from its nearest ancestor that has one, else it's `product`.
+- **`level`** comes from the parent: no parent makes a system, a child of a system is a domain, a child of a domain or of a module is a module. Set it only where that is wrong. The build then checks that it fits under the level above it: the order is system, domain, module, and only modules nest. The nodes below go by the level you set.
+- **External nodes** have none of the three. The build warns and ignores them there.
+
+The boards use them: a board of modules has one column per lane, and a board with a system or domain on it has one per role (Root, Product, Shared, External, Tooling). Cards that all fall in one column get no brackets. A blueprint's boards have no columns.
 
 ### Glob syntax
 - `**` matches any number of directories, `*` stays within one path segment, `?` matches one character, `{a,b}` is alternation.
@@ -64,6 +136,7 @@ Every included file goes to exactly one node:
 2. The **deepest** node wins, so a child beats its parent. You can give a parent a broad glob (`web/**`) and children narrower ones; files no child claims stay on the parent.
 3. Between nodes at the same depth, the glob with the longer literal prefix wins. Real ties are warned about.
 4. Files no node claims go to an automatic **Unassigned** chip. Keep it under ~10%.
+5. On a map with lanes, a test file no module claims then goes to the module it tests (see [tests](#tests)), so it never counts as unassigned once any module owns code.
 
 In the viewer, a node with more than ~24 files of its own groups them into folder chips automatically, so you don't need a node for every directory. Make a node when it means something.
 
@@ -113,8 +186,8 @@ Good candidates:
       "request": "Let staff refund an order straight from its order page",
       "summary": "Staff can now refund all or part of an order from its page. The money goes back to the customer's card through Stripe, and they get an email. Refunds over $500 need a manager.",
       "items": [
-        { "ref": "shop-api/app/services/refunds.py", "change": "new", "note": "New: works out how much to refund, sends it back through Stripe and records it on the order. This is the heart of what was asked." },
-        { "ref": "POST /api/orders/<int:order_id>/refund", "change": "new", "note": "The request the Refund button sends; it checks the manager limit before anything is refunded." }
+        { "ref": "shop-api/src/orders/refunds.ts", "change": "new", "note": "New: works out how much to refund, sends it back through Stripe and records it on the order. This is the heart of what was asked." },
+        { "ref": "POST /api/orders/:id/refund", "change": "new", "note": "The request the Refund button sends; it checks the manager limit before anything is refunded." }
       ]
     }
   ]
@@ -126,7 +199,7 @@ Good candidates:
 | `tasks[].title` | 2–5 words, shown on hover and as the board title |
 | `tasks[].request` | what the user asked for, in their words (shortened). Shown as "You asked: …" |
 | `tasks[].summary` | 1–2 sentences: what was done toward it, and where it stands. Mention deletions here; deleted files aren't on the map |
-| `items[].ref` | a file path, a node id, or `"METHOD /path"` exactly as on the map. Refs that aren't on the map are left out with a warning |
+| `items[].ref` | a file path, a node id, or `"METHOD /path"` exactly as on the map. Not a test file on a map with lanes, which has no card: use the module or file it tests. Refs that aren't on the map are left out with a warning |
 | `items[].change` | `"new"` or `"changed"` (default) |
 | `items[].note` | 1–2 plain sentences: what changed on this card, and how it serves the request |
 
@@ -134,41 +207,72 @@ Good candidates:
 
 ## Full example
 
-A frontend repo and a backend repo side by side:
+An online shop in one repo, with the storefront in `shop-web/`, the server in `shop-api/` and code both use in `shop-shared/`:
 
 ```json
 {
   "$schema": "floorplan/architecture@1",
+  "git": "authored",
   "project": {
     "name": "Acme Shop",
-    "summary": "Next.js storefront talking to a Flask API over REST; Postgres for storage; Stripe for payments.",
-    "entrypoints": ["shop-api/app.py", "shop-web/src/app/page.tsx"]
+    "summary": "An online shop. Customers browse and order on the storefront, and the server takes the payments and keeps the records. Built with Next.js, Express and Postgres.",
+    "entrypoints": ["shop-api/src/server.ts", "shop-web/src/app/layout.tsx"]
   },
-  "ignore": ["shop-api/migrations/versions/**"],
+  "lanes": [
+    { "id": "web", "label": "Storefront", "kind": "ui" },
+    { "id": "api", "label": "Server", "kind": "service" },
+    { "id": "shared", "label": "Shared code", "kind": "library" }
+  ],
+  "tests": { "patterns": ["**/*.sample-data.ts"] },
+  "ignore": ["shop-api/src/generated/**"],
   "nodes": [
-    { "id": "web", "label": "Storefront", "kind": "ui", "summary": "Next.js app router UI.", "paths": ["shop-web/src"] },
-    { "id": "web.pages", "parent": "web", "label": "Pages", "kind": "feature", "paths": ["shop-web/src/app"] },
-    { "id": "web.api", "parent": "web", "label": "API client", "kind": "library", "summary": "Typed fetch wrapper for every backend call.", "paths": ["shop-web/src/lib/api*"] },
-    { "id": "api", "label": "Shop API", "kind": "service", "summary": "Flask REST API.", "paths": ["shop-api/app.py", "shop-api/app"] },
-    { "id": "api.routes", "parent": "api", "label": "Routes", "kind": "feature", "paths": ["shop-api/app/routes"] },
-    { "id": "api.models", "parent": "api", "label": "Models", "kind": "data", "paths": ["shop-api/app/models"] },
-    { "id": "tests", "label": "Tests", "kind": "test", "paths": ["shop-api/tests", "shop-web/**/*.test.{ts,tsx}"] },
-    { "id": "pg", "label": "Postgres", "kind": "external", "packages": ["pypi:sqlalchemy", "pypi:psycopg2"] },
-    { "id": "stripe", "label": "Stripe", "kind": "external", "packages": ["stripe"], "hosts": ["api.stripe.com"] }
+    { "id": "shop", "label": "Online shop", "kind": "service", "summary": "Everything customers use to browse, order and pay." },
+
+    { "id": "shop.start", "parent": "shop", "label": "Startup", "kind": "library", "role": "root", "summary": "Where each side of the shop starts and its parts are put together." },
+    { "id": "shop.start.web", "parent": "shop.start", "label": "Storefront start", "lane": "web", "summary": "The frame around every page, and the home page.", "paths": ["shop-web/src/app/layout.tsx", "shop-web/src/app/page.tsx"] },
+    { "id": "shop.start.server", "parent": "shop.start", "label": "Server start", "lane": "api", "summary": "Starts the server and switches on each area of the shop.", "paths": ["shop-api/src/server.ts"] },
+
+    { "id": "shop.catalog", "parent": "shop", "label": "Catalog", "kind": "feature", "summary": "The products customers can browse." },
+    { "id": "shop.catalog.pages", "parent": "shop.catalog", "label": "Product pages", "lane": "web", "summary": "Lists the products and shows each one.", "paths": ["shop-web/src/app/products/**"] },
+    { "id": "shop.catalog.server", "parent": "shop.catalog", "label": "Product lookup", "lane": "api", "summary": "Finds products and what they cost.", "paths": ["shop-api/src/catalog/**"] },
+
+    { "id": "shop.orders", "parent": "shop", "label": "Orders", "kind": "feature", "summary": "Paying for a basket, following an order and getting a refund." },
+    { "id": "shop.orders.pages", "parent": "shop.orders", "label": "Checkout and order pages", "lane": "web", "summary": "Where customers pay and follow their orders.", "paths": ["shop-web/src/app/checkout/**", "shop-web/src/app/orders/**"] },
+    { "id": "shop.orders.server", "parent": "shop.orders", "label": "Order handling", "lane": "api", "summary": "Creates orders, takes payments and gives refunds.", "paths": ["shop-api/src/orders/**"] },
+
+    { "id": "shop.reports", "parent": "shop", "label": "Sales reports", "lane": "api", "summary": "Adds up each day's sales for the shop's owner.", "paths": ["shop-api/src/reports/**"] },
+
+    { "id": "shop.basics", "parent": "shop", "label": "Shared building blocks", "kind": "library", "role": "shared", "summary": "Pieces every area of the shop is built from." },
+    { "id": "shop.basics.web", "parent": "shop.basics", "label": "Buttons and server calls", "lane": "web", "summary": "The buttons every page uses, and the one place pages contact the server from.", "paths": ["shop-web/src/components/**", "shop-web/src/lib/**"] },
+    { "id": "shop.basics.data", "parent": "shop.basics", "label": "Saved data", "lane": "api", "kind": "data", "summary": "Reads and saves the shop's records.", "paths": ["shop-api/src/db/**"] },
+    { "id": "shop.basics.prices", "parent": "shop.basics", "label": "Prices", "lane": "shared", "summary": "Adds up and writes out prices the same way on both sides.", "paths": ["shop-shared/src/**"] },
+
+    { "id": "tools", "label": "Setup scripts", "kind": "script", "role": "tooling", "summary": "Fills a new copy of the shop with products to try.", "paths": ["scripts/**"] },
+
+    { "id": "pg", "label": "Database", "kind": "external", "summary": "Keeps the products and orders.", "packages": ["npm:pg"] },
+    { "id": "stripe", "label": "Stripe", "kind": "external", "summary": "Takes card payments and sends refunds.", "packages": ["npm:stripe"], "hosts": ["api.stripe.com"] }
   ],
   "edges": [
-    { "from": "stripe", "to": "api.routes", "kind": "http", "label": "webhooks", "description": "payment_intent.succeeded marks orders paid." }
+    { "from": "stripe", "to": "shop.orders.server", "kind": "http", "label": "payment news", "description": "Stripe says when a payment has gone through, and the order is marked as paid." }
   ],
   "annotations": [
-    { "path": "shop-api/app/routes/orders.py", "note": "All order state transitions live here.", "tags": ["hotspot"] }
+    { "path": "shop-api/src/orders/routes.ts", "note": "Every change to an order's state happens here.", "tags": ["hotspot"] }
   ],
   "flows": [
-    { "id": "checkout", "title": "Checkout", "steps": [
-      { "node": "web.pages", "note": "Cart page submits the order" },
-      { "node": "web.api", "note": "POST /api/orders" },
-      { "node": "api.routes", "note": "Validates and creates the order" },
-      { "node": "stripe", "note": "Creates a PaymentIntent" }
+    { "id": "checkout", "title": "Paying for an order", "steps": [
+      { "node": "shop.orders.pages", "note": "The customer presses Pay on the checkout page" },
+      { "node": "shop.basics.web", "note": "The page sends the basket to the server" },
+      { "node": "shop.orders.server", "note": "The server creates the order" },
+      { "node": "stripe", "note": "Stripe takes the payment" }
     ]}
+  ],
+  "tour": [
+    { "node": "shop", "title": "The shop", "note": "Everything customers use is in here." },
+    { "node": "shop.orders", "title": "Orders", "note": "Paying, following an order and getting a refund." },
+    { "node": "stripe", "title": "Payments", "note": "Card payments go through Stripe." },
+    { "node": "shop-web/src/app/checkout/page.tsx", "title": "Checkout", "note": "The page where customers pay." }
   ]
 }
 ```
+
+What it shows: `shop.start` is the composition root, one module per lane. `shop.reports` is a domain too small to split, so it owns its files and takes a lane. `shop.basics` is a shared domain with a part in every lane. `tools` needs no lane. No node sets `level`, and nothing mentions tests but the one extra pattern.
