@@ -3,7 +3,9 @@
 // in Node with the options the viewer passes today plus the band options, and measures where cards land.
 // A band holds when its x span ends before the next band's span starts, with bands left to right in order.
 //
-// The answer is yes, but not with partitions alone. bandOptions() below is the set that works.
+// The answer is yes, but not with partitions alone. The set that works is the one floorplanBands() in
+// assets/model-ext.js returns (step 1.2). bandOptions() below calls it, so every test here runs on the options
+// the viewer really sends. The rules for which band a card goes to are tested in fork-bands.test.mjs.
 //
 // What holds, and is asserted: with bandOptions() every lane, the cards with no lane and the externals each
 // get their own column, in that order, with 'in' connectors left of all of them and 'out' connectors right
@@ -25,7 +27,8 @@
 // - Not asserted: the plan's fallback, sorting cards by lane and leaning on ELK's model order with no
 //   partitioning. It was tried, with separateConnectedComponents on and off, and gives no columns. At best
 //   it keeps the bands on two of the six kinds of board named below (unlinked cards, empty lane), the same
-//   two the viewer keeps today by chance, and on 9 of the sixty made-up boards, against 8 for the viewer today.
+//   two the viewer keeps today by chance, and on 9 of the sixty made-up boards, against 8 for the viewer today
+//   (both counted in step 1.0 over all sixty, the five boards with a single band included).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -48,25 +51,18 @@ function viewerOptions() {
 }
 const VIEWER_OPTIONS = viewerOptions();
 
+// model-ext.js is a plain script with no exports, like graph-query.js, so it is read and run the way
+// serve.mjs runs the query code.
+const { floorplanBands } = new Function(`${fs.readFileSync(path.join(SKILL, 'assets', 'model-ext.js'), 'utf8')}\nreturn { floorplanBands };`)();
+
 /**
- * The ELK options a banded board adds. Lanes take partitions in order, then cards with no lane, then
- * externals. Step 1.2 swaps this one function for the real builder in assets/model-ext.js.
- * Returns { graph, card }: options for the graph, and a Map of options for each card. Connectors get none.
+ * The ELK options a banded board adds, from the real builder. Lanes take partitions in order, then cards with
+ * no lane, then externals. Returns { graph, card, ... }: options for the graph, and a Map of options for each
+ * card. Connectors get none. Returns null for a board the builder leaves without bands.
  */
 function bandOptions(cards, lanes) {
-  const laneAt = new Map(lanes.map((l, i) => [l.id, i]));
-  const noLane = lanes.length, external = lanes.length + 1;
-  const card = new Map();
-  for (const c of cards) {
-    card.set(c.id, {
-      'elk.partitioning.partition': c.kind === 'external' ? external : laneAt.get(c.lane) ?? noLane,
-      'elk.layered.layering.layerConstraint': 'NONE',
-    });
-  }
-  return {
-    graph: { 'elk.partitioning.activate': 'true', 'elk.separateConnectedComponents': 'false', 'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST' },
-    card,
-  };
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  return floorplanBands({ model: { lanes } }, 'n:shop', cards.map((c) => c.id), (id) => byId.get(id));
 }
 const PARTITION = 'elk.partitioning.partition', CONSTRAINT = 'elk.layered.layering.layerConstraint', CYCLES = 'elk.layered.cycleBreaking.strategy';
 /** The same options with each card's part rewritten, to show what a missing or different option does. */
@@ -77,7 +73,7 @@ const withoutGraphOption = (options, key) => ({ graph: Object.fromEntries(Object
 /**
  * Lays a board out the way layout() in viewer.html does: card sizes, connector constraints and graph
  * options are the viewer's, and the band options go on top. Returns each card and connector's box by id.
- * A board is { lanes, cards: [{ id, lane?, kind? }], connectors: [{ id, side }], links: [[from, to]] }.
+ * A board is { lanes, cards: [{ id, level?, lane?, kind? }], connectors: [{ id, side }], links: [[from, to]] }.
  */
 async function layoutBoard(board, options = bandOptions(board.cards, board.lanes)) {
   const degree = new Map();
@@ -117,6 +113,7 @@ const overlaps = (cols) => cols.slice(1).flatMap((right, i) => (cols[i].x1 < rig
 
 /** Lays the board out and checks its bands. Returns the columns, so a test can also check which bands exist. */
 async function assertBands(board, options = bandOptions(board.cards, board.lanes), label = '') {
+  assert.ok(options, `${label}the board has bands`);
   const cols = columns(board, options, await layoutBoard(board, options));
   assert.deepEqual(overlaps(cols), [], `${label}each band ends before the next one starts: ${describeColumns(cols)}`);
   return cols;
@@ -126,15 +123,21 @@ const idsOf = (cols, key) => cols.find((c) => c.key === key).ids;
 
 // ---- a sample shop: pages call services, services call the data layer ----
 const LANES = [{ id: 'web', label: 'Web' }, { id: 'service', label: 'Service' }, { id: 'data', label: 'Data' }];
-const web = (id) => ({ id, lane: 'web' }), service = (id) => ({ id, lane: 'service' }), data = (id) => ({ id, lane: 'data' });
+// Every card of ours is a module, as on a domain's board: that is the level that goes by lane.
+const module = (id, lane) => ({ id, level: 'module', role: 'product', ...(lane ? { lane } : {}) });
+const web = (id) => module(id, 'web'), service = (id) => module(id, 'service'), data = (id) => module(id, 'data');
 const external = (id) => ({ id, kind: 'external' });
+/** A card on a system's board, which goes by role. */
+const domain = (id, role) => ({ id, level: 'domain', role });
 const usedBy = (name) => ({ id: `x:in:${name}`, side: 'in' }), uses = (name) => ({ id: `x:out:${name}`, side: 'out' });
 const SHOP = [web('cart-page'), service('cart-service'), data('order-table')];
 const SHOP_LINKS = [['cart-page', 'cart-service'], ['cart-service', 'order-table']];
 
 test('the vendored layout engine runs in Node and knows every option a banded board sets', async () => {
   const known = new Set((await elk.knownLayoutOptions()).map((o) => o.id));
-  for (const key of [...Object.keys(bandOptions([], []).graph), PARTITION, CONSTRAINT]) assert.ok(known.has(`org.eclipse.${key}`), key);
+  const graphOptions = Object.keys(bandOptions(SHOP, LANES).graph);
+  assert.deepEqual(graphOptions, ['elk.partitioning.activate', 'elk.separateConnectedComponents', CYCLES]);
+  for (const key of [...graphOptions, PARTITION, CONSTRAINT]) assert.ok(known.has(`org.eclipse.${key}`), key);
   // the band check reads x, so it needs the viewer to lay out left to right in layers
   assert.equal(VIEWER_OPTIONS['elk.algorithm'], 'layered');
   assert.equal(VIEWER_OPTIONS['elk.direction'], 'RIGHT');
@@ -149,6 +152,7 @@ test('lane bands: several cards per lane, linked from callers to callees', async
     links: [['cart-page', 'cart-service'], ['cart-page', 'product-page'], ['product-page', 'pricing'], ['checkout-page', 'orders'], ['checkout-page', 'cart-service'],
       ['cart-service', 'pricing'], ['orders', 'pricing'], ['orders', 'order-table'], ['pricing', 'product-table']],
   };
+  assert.equal(bandOptions(board.cards, board.lanes).key, 'lane');
   const cols = await assertBands(board);
   assert.deepEqual(keys(cols), [0, 1, 2]);
   assert.deepEqual(idsOf(cols, 0), ['cart-page', 'product-page', 'checkout-page']);
@@ -180,7 +184,7 @@ test('lane bands: external cards take the last band, linked or not, whichever wa
 });
 
 test('lane bands: a card with no lane sits after the lanes and before the externals', async () => {
-  const board = { lanes: LANES, cards: [...SHOP, { id: 'stray-script' }, { id: 'old-job', lane: 'not-a-lane' }, external('card-processor')],
+  const board = { lanes: LANES, cards: [...SHOP, module('stray-script'), module('old-job', 'not-a-lane'), external('card-processor')],
     links: [...SHOP_LINKS, ['stray-script', 'cart-page'], ['card-processor', 'stray-script']] };
   const cols = await assertBands(board);
   assert.deepEqual(keys(cols), [0, 1, 2, 3, 4]);
@@ -225,6 +229,27 @@ test('lane bands: a lane with no cards on the board leaves no gap in the order',
   assert.deepEqual(keys(await assertBands(middle)), [0, 2]);
   const first = { lanes: LANES, cards: [service('cart-service'), data('order-table'), external('card-processor')], links: [['cart-service', 'order-table'], ['cart-service', 'card-processor']] };
   assert.deepEqual(keys(await assertBands(first)), [1, 2, 4]);
+});
+
+test('role bands: root, product, shared, cards with no role, externals, then tooling, whichever way the links run', async () => {
+  const board = {
+    lanes: LANES,
+    // listed back to front
+    cards: [domain('seed-scripts', 'tooling'), external('card-processor'), { id: 'loose-file' }, domain('kit', 'shared'), domain('orders', 'product'), domain('catalog', 'product'), domain('start-up', 'root')],
+    connectors: [usedBy('admin'), uses('billing')],
+    links: [['start-up', 'orders'], ['start-up', 'catalog'], ['orders', 'catalog'], ['orders', 'kit'], ['catalog', 'kit'], ['orders', 'card-processor'],
+      // against the order: tooling calls into the product and out, an external calls back, shared code reaches up
+      ['seed-scripts', 'catalog'], ['seed-scripts', 'card-processor'], ['card-processor', 'orders'], ['kit', 'start-up'], ['loose-file', 'kit'],
+      ['x:in:admin', 'orders'], ['x:in:admin', 'seed-scripts'], ['kit', 'x:out:billing'], ['start-up', 'x:out:billing']],
+  };
+  const options = bandOptions(board.cards, board.lanes);
+  assert.equal(options.key, 'role');
+  const cols = await assertBands(board, options);
+  assert.deepEqual(keys(cols), ['in', 0, 1, 2, 3, 4, 5, 'out']);
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map((k) => idsOf(cols, k)), [['start-up'], ['orders', 'catalog'], ['kit'], ['loose-file'], ['card-processor'], ['seed-scripts']]);
+  // the root board: systems, with no connectors and nothing linked
+  const top = { lanes: LANES, cards: [{ id: 'tools', level: 'system', role: 'tooling' }, external('card-processor'), { id: 'shop', level: 'system', role: 'product' }], links: [] };
+  assert.deepEqual(keys(await assertBands(top)), [1, 4, 5]);
 });
 
 test('partitions alone are not enough: without the NONE constraint ELK rejects a card linked only to connectors', async () => {
@@ -306,8 +331,8 @@ function randomBoard(seed) {
   const lanes = Array.from({ length: busy ? 3 + int(2) : 1 + int(4) }, (_, i) => ({ id: `lane-${i}` }));
   const laneAt = new Map(lanes.map((lane, i) => [lane.id, i]));
   const inner = busy
-    ? lanes.flatMap((lane, at) => Array.from({ length: 3 + int(3) }, (_, i) => ({ id: `card-${at}-${i}`, lane: lane.id })))
-    : Array.from({ length: 1 + int(9) }, (_, i) => (next() < 0.12 ? { id: `card-${i}` } : { id: `card-${i}`, lane: pick(lanes).id }));
+    ? lanes.flatMap((lane, at) => Array.from({ length: 3 + int(3) }, (_, i) => module(`card-${at}-${i}`, lane.id)))
+    : Array.from({ length: 1 + int(9) }, (_, i) => (next() < 0.12 ? module(`card-${i}`) : module(`card-${i}`, pick(lanes).id)));
   // the viewer does not list cards lane by lane, so a busy board is shuffled
   if (busy) for (let i = inner.length - 1; i > 0; i--) { const j = int(i + 1); [inner[i], inner[j]] = [inner[j], inner[i]]; }
   const outer = Array.from({ length: int(3) }, (_, i) => external(`vendor-${i}`));
@@ -324,17 +349,27 @@ function randomBoard(seed) {
   return { lanes, cards, connectors, links };
 }
 
-// The net under the named boards. It is not an easy set. Measured once on these sixty: without DEPTH_FIRST
-// 7 fail (5 inside ELK, 2 with overlapping bands), without the NONE constraint ELK rejects 8, with LAST on
-// externals it rejects 3, and with separateConnectedComponents on 24 lose their bands. The viewer as it is
-// today, with no band options, keeps band order on 8 of them by chance. All sixty hold with bandOptions().
+// The net under the named boards. It is not an easy set. On five of the sixty every card lands in one band,
+// and the builder leaves such a board as the viewer lays it out today. Measured once on the other fifty-five:
+// without DEPTH_FIRST 7 fail (5 inside ELK, 2 with overlapping bands), without the NONE constraint ELK rejects
+// 8, with LAST on externals it rejects 3, and with separateConnectedComponents on 23 lose their bands. The
+// viewer as it is today, with no band options, keeps band order on 4 of them by chance. All fifty-five hold
+// with the builder's options.
 test('lane bands hold on sixty made-up boards', async () => {
-  let withConnectors = 0, withExternals = 0;
+  /** How many bands a board's cards fall into, counted here and not by the builder. */
+  const bandCount = (board) => new Set(board.cards.map((c) => (c.kind === 'external' ? 'external' : board.lanes.some((l) => l.id === c.lane) ? c.lane : 'none'))).size;
+  let banded = 0, withConnectors = 0, withExternals = 0;
   for (let seed = 1; seed <= 60; seed++) {
     const board = randomBoard(seed);
-    await assertBands(board, undefined, `board ${seed}: `);
+    const options = bandOptions(board.cards, board.lanes);
+    assert.equal(!!options, bandCount(board) > 1, `board ${seed}: it has bands exactly when its cards fall into more than one`);
+    if (!options) continue;
+    const cols = await assertBands(board, options, `board ${seed}: `);
+    assert.equal(keys(cols).filter((k) => typeof k === 'number').length, bandCount(board), `board ${seed}: one column per band`);
+    banded++;
     if (board.connectors.length) withConnectors++;
     if (board.cards.some((c) => c.kind === 'external')) withExternals++;
   }
+  assert.equal(banded, 55, 'the boards with more than one band');
   assert.ok(withConnectors >= 20 && withExternals >= 20, 'the boards cover connectors and externals');
 });

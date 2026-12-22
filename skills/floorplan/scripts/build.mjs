@@ -640,7 +640,8 @@ const FONT_RANGES = {
 };
 const fontCss = [['Inter', 'inter'], ['JetBrains Mono', 'jetbrains-mono']].flatMap(([family, file]) => Object.entries(FONT_RANGES).map(([subset, range]) =>
   `@font-face{font-family:"${family}";font-style:normal;font-display:swap;font-weight:100 900;unicode-range:${range};src:url(data:font/woff2;base64,${fs.readFileSync(path.join(vendor, 'fonts', `${file}-${subset}-wght-normal.woff2`)).toString('base64')}) format("woff2")}`)).join('\n');
-const graphQuery = fs.readFileSync(path.join(SKILL_DIR, 'assets', 'graph-query.js'), 'utf8');
+const graphQuery = fs.readFileSync(path.join(SKILL_DIR, 'assets', 'graph-query.js'), 'utf8')
+  + `\n${fs.readFileSync(path.join(SKILL_DIR, 'assets', 'model-ext.js'), 'utf8')}`; // fp2: the lane and role bands, for the page and query.mjs
 // Code goes in through scriptCode and the map's data through scriptJson (assets/page-safety.mjs), and the data
 // goes in last, so nothing in it can be taken for one of the page's own placeholders.
 const page = (g) => template

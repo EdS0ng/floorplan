@@ -1096,6 +1096,8 @@ function recentTip(id) {
 // ======================= layout =======================
 const measure = document.createElement('canvas').getContext('2d');
 const textW = (s, px = 12, w = 500) => { measure.font = `${w} ${px}px Inter, system-ui, sans-serif`; return measure.measureText(s).width; };
+// fp2: a board's lane or role bands, worked out in assets/model-ext.js. null on a board without bands, which is laid out and labelled as before
+const bandsOf = (view) => floorplanBands(G.meta, view.container, view.visible, (id) => (id.startsWith('n:') ? nodes.get(id.slice(2)) : null));
 
 async function layout(view) {
   const deg = new Map();
@@ -1111,6 +1113,8 @@ async function layout(view) {
     children.push({ id: c.id, width: clamp(textW(info(c.entity).name, 13) + 84, 150, 320), height: Math.max(42, (deg.get(c.id) || 0) * 7 + 14),
       layoutOptions: { 'elk.layered.layering.layerConstraint': c.side === 'in' ? 'FIRST_SEPARATE' : 'LAST_SEPARATE' } });
   }
+  const banded = bandsOf(view); // fp2: on a board with bands every card takes its band's options, connectors keep theirs
+  if (banded) for (const c of children) if (banded.card.has(c.id)) c.layoutOptions = banded.card.get(c.id);
   return elk.layout({
     id: 'g', children,
     edges: view.edges.map((e) => ({ id: e.id, sources: [e.a], targets: [e.b] })),
@@ -1121,6 +1125,7 @@ async function layout(view) {
       'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX', 'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
       'elk.layered.thoroughness': '12', 'elk.separateConnectedComponents': 'true', 'elk.spacing.componentComponent': '80',
       'elk.padding': '[top=40,left=40,bottom=40,right=40]',
+      ...banded?.graph, // fp2
     },
   });
 }
@@ -1214,13 +1219,16 @@ function draw(view, res) {
 /** Brackets over the three columns of a view that has outside connections: what uses this part (left),
  *  what's inside it (middle), and what it uses (right). Drawn in map space so they pan and zoom with it. */
 function drawColumns(g, view, res) {
-  if (!view.connectors?.length || state.container === 'root' || state.container === 'q:answer') return;
+  const banded = bandsOf(view); // fp2: a board with bands gets their brackets, also at the root and with no outside connections
+  if (!banded && (!view.connectors?.length || state.container === 'root' || state.container === 'q:answer')) return;
   const span = (cs) => cs.length ? [Math.min(...cs.map((c) => c.x)), Math.max(...cs.map((c) => c.x + c.width))] : null;
   const ins = res.children.filter((c) => c.id.startsWith('x:in:'));
   const outs = res.children.filter((c) => c.id.startsWith('x:out:'));
   const mid = res.children.filter((c) => !c.id.startsWith('x:'));
   const y = Math.min(...res.children.map((c) => c.y)) - 26;
   const cols = [[span(ins), 'Used by'], [span(mid), `Inside ${info(state.container).name}`], [span(outs), 'Uses']];
+  // fp2: one bracket per band, named after its lane or role, in place of the middle one
+  if (banded) cols.splice(1, 1, ...banded.bands.map((b) => [span(mid.filter((c) => b.cards.includes(c.id))), b.label]));
   for (const [s, label] of cols) {
     if (!s) continue;
     const [x0, x1] = s, cx = (x0 + x1) / 2;
