@@ -438,6 +438,103 @@ test('after a pull, a description a teammate already rewrote is not flagged agai
   } finally { cleanup(origin); if (mate) cleanup(mate); }
 });
 
+/** The seed swap with its map committed, and a clone of it that is built: { mine, mate }. */
+function pairOfCopies() {
+  const mine = mappedSeedSwap('authored');
+  commitAll(mine, 'Add the map');
+  return { mine, mate: cloneOf(mine) };
+}
+const APP = 'web/app.js';
+const siteFile = (root) => path.join(root, 'floorplan', 'descriptions', 'site.json');
+const describe = (root, description, p = APP) => { const d = readJson(siteFile(root)); d.files[p].description = description; writeJson(siteFile(root), d); };
+const addExport = (root, name, p = APP) => fs.appendFileSync(path.join(root, p), `export const ${name} = () => null;\n`);
+/** The "review" notes a refresh leaves in the website's descriptions, by file. */
+function reviews(root) {
+  run('refresh.mjs', root);
+  return Object.fromEntries(Object.entries(readJson(siteFile(root)).files).filter(([, v]) => v.review).map(([p, v]) => [p, v.review]));
+}
+
+test('after a pull, a description written before the last change to its file is flagged, whatever else its file got since', () => {
+  const { mine, mate } = pairOfCopies();
+  try {
+    describe(mate, 'Shows every packet on offer.');
+    commitAll(mate, 'Say it better');
+    addExport(mate, 'stop');
+    commitAll(mate, 'Let people close the page');
+    // the file that holds it is the newest of all, but only another entry changed there
+    describe(mate, 'Fetches the packets.', 'web/api.js');
+    commitAll(mate, 'Say the other one better');
+    git(mine, 'pull', '-q', mate, 'main');
+    assert.deepEqual(reviews(mine), { [APP]: 'new exports: stop' });
+
+    // described in a commit after the code: nothing to review
+    git(mine, 'checkout', '-q', '--', 'floorplan');
+    build(mine);
+    addExport(mate, 'again');
+    commitAll(mate, 'Let people open the page again');
+    describe(mate, 'Shows every packet on offer \u2013 and "closes" or opens the page.');
+    // spelled with an escape, the way some tools write JSON
+    fs.writeFileSync(siteFile(mate), fs.readFileSync(siteFile(mate), 'utf8').replace('\u2013', '\\u2013'));
+    commitAll(mate, 'Describe it');
+    git(mine, 'pull', '-q', mate, 'main');
+    assert.deepEqual(reviews(mine), {});
+    assert.deepEqual(changes(mine), []);
+  } finally { cleanup(mine); cleanup(mate); }
+});
+
+test('a description and a code change that met in a merge say nothing about each other, so it is flagged', () => {
+  const { mine, mate } = pairOfCopies();
+  try {
+    git(mate, 'checkout', '-q', '-b', 'code');
+    addExport(mate, 'stop');
+    commitAll(mate, 'Let people close the page');
+    git(mate, 'checkout', '-q', 'main');
+    describe(mate, 'Shows every packet on offer.');
+    commitAll(mate, 'Say it better');
+    git(mate, 'merge', '-q', '--no-edit', 'code');
+    git(mine, 'pull', '-q', mate, 'main');
+    assert.deepEqual(reviews(mine), { [APP]: 'new exports: stop' });
+  } finally { cleanup(mine); cleanup(mate); }
+});
+
+test('a description edited by hand before the code changed is flagged: not committed, half committed, or with no git', () => {
+  const cases = {
+    'nothing committed': () => {},
+    'only the description committed': (root) => { git(root, 'add', 'floorplan'); git(root, 'commit', '-q', '-m', 'Say it better'); },
+    'no git': (root) => fs.rmSync(path.join(root, '.git'), { recursive: true, force: true }),
+  };
+  for (const [name, then] of Object.entries(cases)) {
+    const root = mappedSeedSwap('authored');
+    try {
+      commitAll(root, 'Add the map');
+      describe(root, 'Shows every packet on offer.');
+      addExport(root, 'stop');
+      then(root);
+      assert.deepEqual(reviews(root), { [APP]: 'new exports: stop' }, name);
+    } finally { cleanup(root); }
+  }
+});
+
+test('a file that moved and changed: its description is flagged unless it was rewritten with the move', () => {
+  for (const together of [true, false]) {
+    const { mine, mate } = pairOfCopies();
+    try {
+      describe(mate, 'Shows every packet on offer.');
+      if (!together) commitAll(mate, 'Say it better');
+      fs.mkdirSync(path.join(mate, 'web', 'pages'));
+      git(mate, 'mv', APP, 'web/pages/app.js');
+      addExport(mate, 'stop', 'web/pages/app.js');
+      commitAll(mate, 'Move the page');
+      const graph = path.join(mine, 'floorplan', 'graph.json'), g = readJson(graph);
+      git(mine, 'pull', '-q', mate, 'main');
+      // a map from before files had a digest pairs the two by their name alone, though the exports changed
+      delete g.files.find((f) => f.p === APP).sig;
+      writeJson(graph, g);
+      assert.deepEqual(reviews(mine), together ? {} : { 'web/pages/app.js': 'moved from web/app.js; new exports: stop' });
+    } finally { cleanup(mine); cleanup(mate); }
+  }
+});
+
 test('a description that holds a masked secret, or spaces around it, still counts as the one the map carried', () => {
   const root = mappedSeedSwap('authored');
   const site = path.join(root, 'floorplan', 'descriptions', 'site.json');
@@ -498,6 +595,13 @@ test('a committed map that lost its "git" key stays in tracked mode, with a warn
     assert.deepEqual(changes(root), [' M floorplan/architecture.json'], 'and new authored files would still show');
     assert.equal(rule(root, 'descriptions/server.json'), '!/descriptions/*.json');
 
+    // refresh.mjs says it too, and asks for the key first
+    const NEXT_KEY = 'Put "git": "authored" back at the top level of architecture.json, then run build.mjs. This map is kept in git, and the key is missing. Leave it out only when the map is meant to leave git.';
+    const said = run('refresh.mjs', root).split('\n');
+    assert.ok(said.includes(`GIT  ! ${MISSING_KEY}`), said.join('\n'));
+    assert.ok(said.includes(`  1. ${NEXT_KEY}`), said.join('\n'));
+    assert.deepEqual(JSON.parse(run('refresh.mjs', root, '--json')).next[0], { code: 'restore_git_key', text: NEXT_KEY });
+
     // committed like that, a fresh clone is still a map to refresh, not a first map to write
     commitAll(root, 'Rework the map');
     clone = cloneOf(root);
@@ -508,6 +612,8 @@ test('a committed map that lost its "git" key stays in tracked mode, with a warn
     // with the key back, there is nothing to say
     setArch(root, (a) => { a.git = 'authored'; });
     assert.equal(gitLine(build(root)), TRACKED_LINE);
+    const quiet = run('refresh.mjs', root);
+    assert.doesNotMatch(quiet, /^GIT|"git": "authored"/m);
   } finally { cleanup(root); if (clone) cleanup(clone); }
 });
 
@@ -535,6 +641,10 @@ test('authored: a generated file that got committed is a warning, with the comma
     assert.equal(b.notes.git, warning);
     assert.equal(b.notes.gitMode, 'authored');
     assert.equal(gitLine(b.report), `GIT  ! ${warning}`);
+    // refresh.mjs passes the line on, and asks for no key: it is there
+    const refreshed = JSON.parse(run('refresh.mjs', root, '--json'));
+    assert.ok(refreshed.report.split('\n').some((l) => l.startsWith('GIT  ! ')), refreshed.report);
+    assert.ok(!refreshed.next.some((n) => n.code === 'restore_git_key'));
 
     // the command it prints does what it says, and leaves the authored files tracked
     const command = /run: git (rm -r --cached -- .*?) {2}\(this keeps/.exec(warning)[1].split(' ');

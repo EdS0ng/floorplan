@@ -15,7 +15,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileGlob, globProblem, parseArgs, mapDir, unattendedMode, printJson, readJsonFile, git } from './lib/common.mjs'; // fp2: git
-import { isUnbuiltClone } from './lib/tracked.mjs'; // fp2
+import { describedSince, isUnbuiltClone, lostKey } from './lib/tracked.mjs'; // fp2
 import { testLines } from './lib/tests.mjs'; // fp2
 import { maskSecrets } from './lib/health.mjs'; // fp2
 
@@ -174,10 +174,12 @@ for (const k of goneRoutes) {
 const descDir = path.join(outDir, 'descriptions');
 let carried = 0, pruned = 0, flagged = 0, routeCarried = 0, routePruned = 0;
 const digestSet = new Set(digestChanged);
-// fp2: a description that isn't the one the last map here carried was written after that map, so it is about newer
-// code than the map knew: on a map kept in git, a teammate's, that came with a pull. Asking to review it again would
-// do that in every clone. The map carries the text trimmed and with secrets masked (build.mjs), so compare it that way.
-const rewritten = (p, v) => typeof v?.description === 'string' && !!v.description.trim() && maskSecrets(v.description).trim() !== before.get(p).d;
+// fp2: on a map kept in git, a pull can bring a teammate's new code together with its new description. Asking to review
+// that one again would do so in every clone. So an entry isn't flagged when its text isn't the one the last map here
+// carried, and git shows it was written with or after the code's last change (lib/tracked.mjs). The map carries the
+// text trimmed and with secrets masked (build.mjs), so compare it that way. `p` is the file's path on that map, `np` now.
+const rewritten = (p, v, store, np = p) => typeof v?.description === 'string' && !!v.description.trim() && maskSecrets(v.description).trim() !== before.get(p).d
+  && describedSince({ code: path.join(root, np), store, description: v.description, git: (a) => git(root, a) });
 if (fs.existsSync(descDir)) {
   for (const name of fs.readdirSync(descDir).filter((n) => n.endsWith('.json'))) {
     const fp = path.join(descDir, name);
@@ -191,10 +193,10 @@ if (fs.existsSync(descDir)) {
     for (const [p, v] of Object.entries(d.files || {})) {
       if (renames.has(p)) {
         const np = renames.get(p);
-        filesOut[np] = now.get(np).sig !== before.get(p).sig && !rewritten(p, v) ? { ...v, review: `moved from ${p}; ${changeNote(np, p)}` } : v;
+        filesOut[np] = now.get(np).sig !== before.get(p).sig && !rewritten(p, v, fp, np) ? { ...v, review: `moved from ${p}; ${changeNote(np, p)}` } : v;
         carried++; changed = true;
       } else if (deleted.includes(p)) { pruned++; changed = true; }
-      else if (digestSet.has(p) && v.description && !rewritten(p, v)) { filesOut[p] = { ...v, review: changeNote(p) }; flagged++; changed = true; }
+      else if (digestSet.has(p) && v.description && !rewritten(p, v, fp)) { filesOut[p] = { ...v, review: changeNote(p) }; flagged++; changed = true; }
       else filesOut[p] = v;
     }
     const routesOut = {};
@@ -244,12 +246,14 @@ L.push('');
 L.push('BUILD');
 const testReport = new Set(testLines(buildOut)); // fp2: every TESTS line is passed on, and the other lines up to 40
 let others = 0;
-L.push(buildOut.split('\n').filter((l) => testReport.has(l) || (/^(✗|!|  - |ASSIGNMENT|  unassigned|    |DELTA|DESCRIPTIONS|  Run describe|✓)/.test(l) && others++ < 40)).join('\n')); // fp2: testReport, DELTA
+L.push(buildOut.split('\n').filter((l) => testReport.has(l) || l.startsWith('GIT  !') || (/^(✗|!|  - |ASSIGNMENT|  unassigned|    |DELTA|DESCRIPTIONS|  Run describe|✓)/.test(l) && others++ < 40)).join('\n')); // fp2: testReport, GIT  !, DELTA
 L.push('');
 // NEXT, with a stable code per item so a program can act on it (see docs/unattended.md)
 const todo = [];
 const largeChange = created.length + deleted.length > Math.max(20, before.size * 0.15);
 if (!buildOk) todo.push({ code: 'fix_build', text: 'Fix the build errors above in architecture.json (usually a flow step or annotation pointing at a deleted file), then run build.mjs.', errors: B?.errors || [] });
+// fp2: only the missing key, and no other GIT warning. Any other value of "git" is a build error, which fix_build covers.
+if (arch.git === undefined && lostKey(outDir, (a) => git(outDir, a))) todo.push({ code: 'restore_git_key', text: 'Put "git": "authored" back at the top level of architecture.json, then run build.mjs. This map is kept in git, and the key is missing. Leave it out only when the map is meant to leave git.' });
 if (B ? B.files?.unassigned > 0 : /unassigned, by directory/.test(buildOut)) todo.push({ code: 'assign_new_files', text: 'New files landed outside every node: add globs (or a node) in architecture.json for the directories listed under "unassigned".', directories: B?.unassignedByDirectory || [] });
 if (B?.descriptions ? !B.descriptions.complete : /Run describe/.test(buildOut)) todo.push({ code: 'describe', text: 'Run describe.mjs: it writes worksheets for only the new and flagged items. Fill them in (drop each "review" field once the entry is accurate), then run build.mjs.', ...(B?.descriptions ? { missing: { files: B.descriptions.files.total - B.descriptions.files.described, routes: B.descriptions.routes.total - B.descriptions.routes.described }, review: B.descriptions.review } : {}) });
 if (largeChange) todo.push({ code: 'review_structure', text: 'This is a large change: re-read the summaries of the modules that gained or lost many files, and check the flows still hold.' });

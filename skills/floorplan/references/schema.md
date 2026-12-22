@@ -66,11 +66,11 @@ These names are tests already: `*.test.*`, `*.spec.*`, anything in a folder call
 
 Each test file gets its module by the first rule that applies:
 1. **By glob.** A module's `paths` claim it. A glob always wins. A domain or system with no smaller parts counts as a module here.
-2. **By sibling.** The module that owns the file it is named after, in the same folder: `pay.ts` for `pay.test.ts` or `pay.spec.ts`, `pay.py` for `test_pay.py` or `pay_test.py`, `pay.go` for `pay_test.go`, `pay.rb` for `pay_spec.rb`. For a file in `__tests__/`, also one folder up.
+2. **By sibling.** The module that owns the file it is named after, in the same folder: `pay.ts` for `pay.test.ts` or `pay.spec.ts`, `pay.py` for `test_pay.py` or `pay_test.py`, `pay.go` for `pay_test.go`, `pay.rb` for `pay_spec.rb`. For a file in `__tests__/`, also one folder up. When no file has the exact name, the last dotted part comes off until one fits: `rpc.live.test.ts` looks for `rpc.live.ts`, then for `rpc.ts`.
 3. **By imports.** The module that owns most of the files it imports.
 4. **By directory.** The module with the most code in the nearest folder.
 
-The build reports how many went by each rule. Rules 3 and 4 are guesses, so it lists those files, up to 200, and so does `refresh.mjs`. A longer list says how many more there are: `build.mjs --check --json` has them all, in `tests.placements`.
+The build reports how many went by each rule. Rules 3 and 4 are guesses, so it lists those files, up to 200, and so does `refresh.mjs`. A longer list says how many more there are: `build.mjs --check --json` has them all, in `tests.placements`. A guess by imports is marked `weak` when the module owns under half of the files the test imports (`by imports, weak: 3 of the 14 files it imports`, and `"weak": true` in the placement). Weak ones are listed first.
 
 ```
 TESTS  3 of 3 test files placed (1 by glob, 2 by imports) · 3 links kept off the map

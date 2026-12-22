@@ -353,6 +353,20 @@ test('the default base is where the branch left the default branch; --base takes
   for (const bad of ['', ' ', '-n', 'a\nb', true]) assert.ok(refProblem(bad), String(bad));
 });
 
+test('a base given as a commit hash is named once', () => {
+  const root = shed();
+  try {
+    const commit = git(root, 'rev-parse', 'HEAD'), short = commit.slice(0, 7);
+    append(root, 'server/loans/fines.js', 'export const fee = 1;\n');
+    for (const [ref, said] of [[short, short], [commit, short], ['main', `main (${short})`]]) {
+      const r = delta(root, '--base', ref);
+      const line = r.json.report.split('\n')[0];
+      assert.ok(line.startsWith('DELTA  altitude ') && line.endsWith(` since ${said}`), line);
+      assert.equal(readGraph(root).recent.tasks.at(-1).title, `Changes since ${said}`);
+    }
+  } finally { cleanup(root); }
+});
+
 test('more unresolved imports at the base than now is said in the delta', () => {
   const d = deltaOf((root) => {
     append(root, 'web/loans/page.js', `import { lost } from './lost.js';\n`);

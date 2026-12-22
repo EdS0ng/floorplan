@@ -36,7 +36,7 @@ A test file is not a card. It belongs to a module, which shows how many tests it
 
 ### Tracked authored files
 
-Git keeps the files people write: `architecture.json`, `custom-flows.json`, `health-dismissed.json`, and the JSON files in `descriptions/` and `plans/`. The generated files stay ignored. In a fresh clone, `refresh.mjs` builds the map from them. After a pull, it does not ask again for a description that a teammate already rewrote.
+Git keeps the files people write: `architecture.json`, `custom-flows.json`, `health-dismissed.json`, and the JSON files in `descriptions/` and `plans/`. The generated files stay ignored. In a fresh clone, `refresh.mjs` builds the map from them. After a pull, it does not ask again for a description that git shows was rewritten with the code or after it. When the `git` key goes missing from a committed map, the build and the refresh say so, and NEXT asks for it back (`restore_git_key`).
 
 - Switch: `"git": "authored"` in `architecture.json`. It works with or without `lanes`. Switching it off takes two steps, so a lost key can't untrack a team's map: see "git" in `references/schema.md`.
 - Files: `scripts/lib/tracked.mjs`, called from `scripts/lib/common.mjs`, `scripts/build.mjs`, `scripts/refresh.mjs`, `scripts/status.mjs` and `scripts/recent.mjs`.
@@ -69,7 +69,6 @@ A map built from the Pi coding agent records `pi` as its agent, and the build le
 ### Without a switch
 
 - On/off flags such as `--no-claude-md` or `--check` never take the argument after them as a value, so a folder can follow one (`scripts/lib/common.mjs`, `tests/fork-args.test.mjs`).
-- On any map, `refresh.mjs` does not flag a description that was rewritten after the last build.
 
 ## Upstream files the fork edits
 
@@ -79,7 +78,7 @@ From `git diff main --stat`. Files that only the fork has are not listed.
 |---|---|
 | `skills/floorplan/assets/viewer.html` | Bands, test counts, level, lane and role in words, and the hooks a change plan is drawn through. 66 changed lines |
 | `skills/floorplan/scripts/build.mjs` | Calls the fork's modules and puts what they return into `graph.json`, the report and the `--json` result. 71 changed lines |
-| `skills/floorplan/scripts/refresh.mjs` | Builds a fresh clone first; does not flag rewritten descriptions; passes the new report lines on |
+| `skills/floorplan/scripts/refresh.mjs` | Builds a fresh clone first; does not flag a description git shows was rewritten with or after the code; asks for a missing `git` key; passes the new report lines on |
 | `skills/floorplan/scripts/status.mjs` | Reports a fresh clone as a map; leaves the map folder out of the project's changes |
 | `skills/floorplan/scripts/recent.mjs` | Leaves the map folder out of the project's changes |
 | `skills/floorplan/scripts/lib/common.mjs` | The `.gitignore` for tracked mode, the on/off flags, and a helper that starts a script |
@@ -87,7 +86,7 @@ From `git diff main --stat`. Files that only the fork has are not listed.
 | `skills/floorplan/assets/graph-query.js` | Level, lane, role, tests, delta and plans in the lookups |
 | `skills/floorplan/assets/page-safety.mjs` | `withoutPlans`, shared by the two kinds of copy |
 | `skills/floorplan/assets/serve.mjs` | Leaves plans out of an exported copy, and the delta unless recent work is included |
-| `skills/floorplan/workflow.json` | The new fields in the schemas, and the instructions for the architecture job |
+| `skills/floorplan/workflow.json` | The new fields in the schemas, the instructions for the architecture jobs, and the `restore_git_key` procedure |
 | `skills/floorplan/SKILL.md` | The steps for the model, tracked files, deltas and change plans |
 | `skills/floorplan/references/choosing-boundaries.md` | How to cut a map into systems, domains and modules |
 | `skills/floorplan/references/schema.md` | The new fields |
@@ -104,13 +103,16 @@ From `git diff main --stat`. Files that only the fork has are not listed.
 - A delta needs a map with `lanes`, in a single git repo whose top folder is the root of the map.
 - A delta against a base commit that has no committed map is approximate. It cuts the old code with today's `architecture.json`.
 - A blueprint is not tracked in `authored` mode: git ignores its `plan.json`, so a clone can't draw it.
-- In tracked mode, `refresh.mjs` tells that a teammate reviewed a description by its new text. If they decided the old text still fits, other clones flag that entry once more.
+- `refresh.mjs` leaves a changed file's description unflagged only when its text is new to this copy and the commit that brought the text in is, or comes after, the last commit that touched the file. Both files must have no uncommitted change. What that misses:
+  - A text written before the code changed, when both landed in one commit, as after a squash merge. It is not flagged, though it may be stale.
+  - A teammate who decided the old text still fits, or who committed the new text before a last small edit to the file. Other clones flag that entry once more.
 - Under Pi, the map's prompts still name Claude, because the Claude Code CLI answers them.
 - Upstream's `README.md` and `docs/` describe upstream's behaviour, and the fork does not update them, apart from the list in `docs/is-it-safe.md`. They differ from the fork on:
   - Git tracking. They say that nothing in `floorplan/` is ever committed, and that a tracked file there is a leftover to untrack.
   - Status states. A fresh clone of a tracked map is `map` with `built: false`.
   - The build result. It can also hold `tests`, `plans` and `notes.gitMode`.
   - The agent list. It also has `pi`.
+  - The NEXT codes of `refresh.mjs`. There is also `restore_git_key`: the map is kept in git, and its `git` key is missing.
 - `CHECKSUMS.txt` lists upstream's release, so checking an installed copy of the fork against it reports differences.
 
 ## Branches and tags

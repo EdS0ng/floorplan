@@ -114,6 +114,7 @@
             "fix_plan": { "fail": "plan.json has problems. Blueprints need a person: see SKILL.md." },
             "blueprint": { "skip": true },
             "fix_build": "fix_build",
+            "restore_git_key": "restore_git_key",
             "assign_new_files": "assign_new_files",
             "describe": "describe",
             "review_structure": "review_structure",
@@ -162,6 +163,22 @@
         "until": [{ "path": "build.ok", "op": "equals", "value": true }],
         "maxAttempts": 3,
         "failMessage": "The build still has errors after the model's last attempt at fixing architecture.json."
+      }
+    ],
+
+    "restore_git_key": [
+      {
+        "id": "restore-git-key",
+        "repeat": [
+          { "id": "update-architecture", "job": "update_architecture" },
+          { "id": "build", "run": "build.mjs", "args": ["--json"], "save": "build", "allowFailure": true }
+        ],
+        "until": [
+          { "path": "build.ok", "op": "equals", "value": true },
+          { "path": "build.notes.gitMode", "op": "equals", "value": "authored" }
+        ],
+        "maxAttempts": 3,
+        "failMessage": "architecture.json still has no \"git\": \"authored\", or the build has errors, after the model's last attempt. The map is kept in git, so it needs that key."
       }
     ],
 
@@ -243,7 +260,7 @@
     },
 
     "update_architecture": {
-      "about": "A refresh's NEXT items fix_build, assign_new_files and review_structure: change architecture.json only as far as the item asks.",
+      "about": "A refresh's NEXT items fix_build, restore_git_key, assign_new_files and review_structure: change architecture.json only as far as the item asks.",
       "read": ["references/schema.md", "references/choosing-boundaries.md", "references/writing-descriptions.md"],
       "input": [
         { "name": "What to do (from the refresh's NEXT list)", "from": "item.text" },
@@ -253,7 +270,7 @@
       ],
       "instructions": [
         "You keep a map of a codebase up to date after its code changed. Its structure is in architecture.json (format: schema.md). You can't ask anyone anything, so decide.",
-        "Do only what you were asked to do (and if the last build reported errors, fix those too): fix the build errors it names (usually a flow step, tour stop or annotation pointing at a file that was deleted or moved); or give the new directories listed under \"unassigned, by directory\" a home, with globs on the module that owns them, or a new module or domain (choosing-boundaries.md says which) (or an `ignore` entry for things that aren't the system); or, after a large change, re-read the summaries of the parts that gained or lost many files and check the flows still hold.",
+        "Do only what you were asked to do (and if the last build reported errors, fix those too): fix the build errors it names (usually a flow step, tour stop or annotation pointing at a file that was deleted or moved); or put a missing `git` key back; or give the new directories listed under \"unassigned, by directory\" a home, with globs on the module that owns them, or a new module or domain (choosing-boundaries.md says which) (or an `ignore` entry for things that aren't the system); or, after a large change, re-read the summaries of the parts that gained or lost many files and check the flows still hold.",
         "Look at the code with your tools where you need to. Keep every node id, and every label and summary that's still right, exactly as it is: other files refer to the ids.",
         "Keep the top-level `git`, `lanes` and `tests` keys, and every node's `lane`, `role` and `level`, exactly as you find them, unless what you were asked to do is about them. Without `git` the whole map folder goes back out of git, and the build doesn't count that as an error. When the map declares `lanes`, a new node that has `paths` and no children needs a `lane` (unless its role is `tooling`), and test files need no node. When it declares none, don't add `lane`, `role`, `level` or `tests`: they're errors there.",
         "Write anything new in the same style as the rest: plain language unless `audience` is \"developers\" (writing-descriptions.md), saying what the code does today. If the last build gave \"plain language:\" warnings for parts you add or change, reword those.",

@@ -36,6 +36,8 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** A few names, then how many more there are. */
 const some = (list, max = 3) => (list.length > max ? `${list.slice(0, max).join(', ')} and ${list.length - max} more` : list.join(', '));
 export const shortCommit = (c) => String(c || '').slice(0, 7);
+/** A delta's base in words: "main (1a2b3c4)", or only "1a2b3c4" when the ref is that commit's own hash, short or whole. */
+export const baseName = ({ ref, commit }) => (/^[0-9a-f]{4,}$/i.test(ref) && commit.startsWith(ref.toLowerCase()) ? shortCommit(commit) : `${ref} (${shortCommit(commit)})`);
 
 // ---------- the comparison ----------
 
@@ -322,7 +324,7 @@ export function deltaTask(delta, labelOf) {
   perNode(delta.files.removed, (p) => `${plural(p.length, 'file')} removed: ${some(p)}`);
   for (const k of ['added', 'removed', 'edited', 'moved', 'renamed']) perNode(delta.tests[k], (p) => `${plural(p.length, 'test file')} ${k}`);
   return {
-    title: `Changes since ${delta.base.ref} (${shortCommit(delta.base.commit)})`, request: '',
+    title: `Changes since ${baseName(delta.base)}`, request: '',
     summary: [`Altitude: ${delta.altitude}.`, ...[...delta.why, ...delta.warnings].map((w) => (/[.…]$/.test(w) ? w : `${w}.`))].join(' '),
     generated: 'delta',
     items: [...items.values()].map(({ ref, change, notes }) => ({ ref, change, note: notes.join('. ') })),
@@ -491,7 +493,7 @@ export function foldDelta({ root, dir, scan, archFile, labelOf }) {
     const { offMap, ...files } = delta.files;
     return {
       delta: { ...delta, files: { ...files, offMapCount: offMap.length } }, task: deltaTask(delta, labelOf), at: delta.at,
-      report: [`DELTA  altitude ${delta.altitude} since ${delta.base.ref} (${shortCommit(delta.base.commit)})`, ...delta.why.map((w) => `  ${w}`), ...delta.warnings.map((w) => `  ! ${w}`)],
+      report: [`DELTA  altitude ${delta.altitude} since ${baseName(delta.base)}`, ...delta.why.map((w) => `  ${w}`), ...delta.warnings.map((w) => `  ! ${w}`)],
     };
   } catch (e) { return stale(`delta.json can't be read (${e.message})`); }
 }

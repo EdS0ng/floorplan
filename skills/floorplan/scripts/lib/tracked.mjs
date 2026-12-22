@@ -12,6 +12,7 @@
 //                               tracks a file there that isn't an authored one. common.mjs's keepOutOfGit calls it.
 // lostKey(dir, git)           — a warning when the map is kept in git and its "git" key is gone, or null.
 // isUnbuiltClone(dir, git)    — true for a map kept in git that was never built in this copy, as in a fresh clone.
+// describedSince(opts)        — true when git shows that a description is at least as new as the code it is about.
 // outsideMap(repoDir, dir)    — git arguments that leave the map folder out of a repo's status, diff or log.
 //
 // This file imports nothing from common.mjs, because common.mjs imports this file.
@@ -131,6 +132,29 @@ export function keepAuthored(dir, git) {
  * architecture.json lost its "git" key counts too: its file is still the team's, not one to write again.
  */
 export const isUnbuiltClone = (dir, git = () => null) => fs.existsSync(path.join(dir, 'architecture.json')) && !fs.existsSync(path.join(dir, 'graph.json')) && !fs.existsSync(path.join(dir, 'plan.json')) && (gitModeOf(dir) === 'authored' || keptInGit(dir, git));
+
+/**
+ * True when git shows that a description was written with the last change to its file, or after it: the commit that
+ * brought the text in is the one that last touched the file (`code`), or comes after it in history. refresh.mjs asks
+ * this about a text its last map did not carry, so a description a teammate wrote for the new code isn't flagged in
+ * every clone. `store` is the file in descriptions/ that holds the text; both paths are absolute. `git` runs git in
+ * the project's folder: (args) => its output, or null when it fails.
+ *
+ * It goes by the text and not by the last commit on `store`, because that file holds the descriptions of a whole
+ * module. It goes by history and not by dates, because two branches say nothing about each other. Whatever git can't
+ * show is false: no repo, a file with changes that aren't committed, a file git doesn't track, a text it can't find,
+ * or a last change to the code with no commit before it, which in a shallow clone is only where the history was cut.
+ */
+export function describedSince({ code, store, description, git }) {
+  const at = (args, ...files) => git(['--literal-pathspecs', ...args, '--', ...files]);
+  if (at(['status', '--porcelain'], code, store) !== '') return false;
+  const [changed, before] = (at(['log', '-1', '--no-show-signature', '--format=%H %P'], code) || '').split(' ');
+  if (!changed || !before) return false;
+  // the text the way the file spells it, which may escape other characters than JSON.stringify does
+  const spelled = (fs.readFileSync(store, 'utf8').match(/"(?:[^"\\]|\\.)*"/g) || []).find((s) => { try { return JSON.parse(s) === description; } catch { return false; } });
+  const written = spelled && at(['log', '-1', '--no-show-signature', '--format=%H', `-S${spelled}`], store);
+  return !!written && git(['merge-base', '--is-ancestor', changed, written]) !== null;
+}
 
 /**
  * Arguments to end a `git status`, `git diff` or `git log` with, so the map folder's own files don't count as

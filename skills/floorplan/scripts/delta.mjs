@@ -24,7 +24,7 @@ import { parseArgs, mapDir, gitRun, gitInfo, keepOutOfGit, startScript, unattend
 import { modelOn } from './lib/model.mjs';
 import { outsideMap } from './lib/tracked.mjs';
 import { readPlans, resolvePlan, comparePlan, planRef } from './lib/plans.mjs';
-import { DELTA_SCHEMA, deltaFile, compareMaps, resolveBase, changedFiles, inferBase, comparableArch, fingerprint, shortCommit } from './lib/delta.mjs';
+import { DELTA_SCHEMA, deltaFile, compareMaps, resolveBase, changedFiles, inferBase, comparableArch, fingerprint, baseName } from './lib/delta.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -182,7 +182,7 @@ const report = [];
 if (delta) {
   const n = (list) => `+${list.added.length} −${list.removed.length} · ${list.edited.length} edited · ${list.moved.length} moved · ${list.renamed.length} renamed`;
   const l = (level) => `${level} +${delta.links[level].added.length} −${delta.links[level].removed.length}`;
-  report.push(`DELTA  altitude ${delta.altitude} since ${delta.base.ref} (${shortCommit(delta.base.commit)})`);
+  report.push(`DELTA  altitude ${delta.altitude} since ${baseName(delta.base)}`);
   for (const w of delta.why) report.push(`  ${w}`);
   report.push(`  parts   +${delta.nodes.added.length} −${delta.nodes.removed.length} · ${delta.nodes.changed.length} changed`);
   report.push(`  links   ${['system', 'domain', 'module'].map(l).join(' · ')}`);

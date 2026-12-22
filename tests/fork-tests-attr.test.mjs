@@ -143,6 +143,32 @@ test('a test beside the file it is named after goes to the module of that file, 
   assert.equal(at('pay/till.test.ts', { 'pay/till.ts': 'unassigned' }).placed, 'imports');
 });
 
+test('a test with more dots in its name goes by the closest name that exists beside it', () => {
+  const nodes = ['pay', 'net', 'other'].map((id) => ({ id, label: id, kind: 'service' }));
+  const code = { 'server/pay/rpc.ts': 'pay', 'shared/net/a.ts': 'net', 'shared/net/b.ts': 'net' };
+  const at = (p, more = {}) => place({ ...code, ...more, [p]: 'unassigned' }, Object.keys(code).map((to) => [p, to]), nodes)[p];
+  for (const p of ['server/pay/rpc.test.ts', 'server/pay/rpc.live.test.ts', 'server/pay/rpc.live.slow.test.ts', 'server/pay/__tests__/rpc.live.test.ts']) {
+    assert.deepEqual(at(p), { node: 'pay', placed: 'sibling', from: 'unassigned', subject: 'server/pay/rpc.ts' }, p);
+  }
+  assert.equal(at('server/pay/rpc.live.test.ts', { 'server/pay/rpc.live.ts': 'other' }).subject, 'server/pay/rpc.live.ts', 'the exact name goes first');
+  assert.equal(at('server/pay/__tests__/rpc.live.test.ts', { 'server/pay/rpc.live.ts': 'other', 'server/pay/__tests__/rpc.ts': 'pay' }).node, 'other', 'also when it is a folder up');
+  for (const p of ['server/pay/rpcs.live.test.ts', 'server/pay/live.rpc.test.ts', 'server/pay/.rpc.test.ts']) assert.equal(at(p).placed, 'imports', p);
+});
+
+test('a guess by under half of the imports is marked weak, in the report and in the data, and listed first', () => {
+  const owners = { 'server/orders/routes.js': 'shop.orders.api', 'server/orders/totals.js': 'shop.orders.api', 'server/catalog/items.js': 'shop.catalog', 'web/orders/list.js': 'shop.orders.pages', 'tools/seed.js': 'tools', 'tests/half.test.js': 'unassigned', 'tests/weak.test.js': 'unassigned' };
+  for (let i = 0; i < 205; i++) owners[`checks/c${i}.test.js`] = 'unassigned';
+  const { tests } = attach(owners, [
+    ...['server/orders/routes.js', 'server/catalog/items.js'].map((to) => ['tests/half.test.js', to]),
+    ...['server/orders/routes.js', 'server/orders/totals.js', 'server/catalog/items.js', 'web/orders/list.js', 'tools/seed.js'].map((to) => ['tests/weak.test.js', to]),
+  ]);
+  assert.equal(tests.report([])[1], '  tests/weak.test.js → shop.orders.api  (by imports, weak: 2 of the 5 files it imports)');
+  const { placements } = tests.result([]);
+  assert.deepEqual(placements[0], { file: 'tests/weak.test.js', node: 'shop.orders.api', placed: 'imports', from: 'unassigned', files: 2, of: 5, weak: true });
+  assert.deepEqual(placements.filter((p) => 'weak' in p).length, 1, 'exactly half is not weak');
+  assert.deepEqual(placements.slice(1, 3).map((p) => p.file), ['tests/half.test.js', 'checks/c0.test.js'], 'the others keep their order');
+});
+
 test('imports that tie: the nearer module wins, then the one declared first', () => {
   const owners = {
     'server/orders/routes.js': 'shop.orders.api', 'server/catalog/items.js': 'shop.catalog', 'web/orders/list.js': 'shop.orders.pages',

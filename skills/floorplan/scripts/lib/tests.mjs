@@ -127,17 +127,18 @@ function subjectName({ dir, stem, ext }) {
 }
 /**
  * The files a test may be about, going by its name, best first: pay.ts for pay.test.ts in the same folder, or for
- * __tests__/pay.test.ts one folder up. `byStem` is a Map of "folder/name" (no extension) to paths. The language has
+ * __tests__/pay.test.ts one folder up. A name with more dots loses its last part until a file fits: rpc.live.test.ts
+ * is about rpc.live.ts, or else about rpc.ts. `byStem` is a Map of "folder/name" (no extension) to paths. The language has
  * to be the same, and the very same extension goes first.
  */
 function subjectsOf(p, byStem) {
-  const at = split(p), name = subjectName(at);
-  if (name === null) return [];
+  const at = split(p), names = [];
+  for (let name = subjectName(at); name; name = name.slice(0, Math.max(0, name.lastIndexOf('.')))) names.push(name);
   const dirs = [at.dir, ...(/(^|\/)__tests__$/.test(at.dir) ? [at.dir.split('/').slice(0, -1).join('/')] : [])];
-  return dirs.flatMap((dir) => {
+  return names.flatMap((name) => dirs.flatMap((dir) => {
     const list = (byStem.get(`${dir}/${name}`) || []).map((path) => ({ path, ext: split(path).ext }));
     return [...list.filter((f) => f.ext === at.ext), ...list.filter((f) => f.ext !== at.ext && SCRIPT.has(f.ext) && SCRIPT.has(at.ext))].map((f) => f.path);
-  });
+  }));
 }
 
 /**
@@ -274,7 +275,8 @@ const OFF = { on: false, errors: [], warnings: [], placed: new Map(), is: () => 
  *   fileFields(path)     { t: 1, placed } for a test file's entry in graph.files, {} for any other file
  *   intoStats(stats, parentOf)  countTests, for the test files found here
  *   report(links)        the TESTS lines of the build report
- *   result(links)        the same as data, for --json
+ *   result(links)        the same as data, for --json. A placement has weak: true when its module owns under half of
+ *                        the files the test imports.
  * `links` are the build's links ({ a, b }), so both can say how many are kept apart.
  */
 export function attachTests({ arch, model, nodes, files, owner, edges, globsAt }) {
@@ -289,7 +291,10 @@ export function attachTests({ arch, model, nodes, files, owner, edges, globsAt }
   const ids = new Set(testFiles.map((f) => 'f:' + f.path));
   const by = Object.fromEntries(PLACED.map((k) => [k, [...placed.values()].filter((t) => t.placed === k).length]));
   // the guesses, and the ones with no place: a glob and a sibling are sure enough to go unlisted
-  const checks = [...placed].filter(([, t]) => t.placed !== 'glob' && t.placed !== 'sibling').map(([file, t]) => ({ file, ...t }));
+  // A module with under half of the files a test imports is a weak guess: marked, and first, so the cap never hides it.
+  const checks = [...placed].filter(([, t]) => t.placed !== 'glob' && t.placed !== 'sibling')
+    .map(([file, t]) => ({ file, ...t, ...(t.placed === 'imports' && t.files * 2 < t.of ? { weak: true } : {}) }))
+    .sort((a, b) => !!b.weak - !!a.weak);
   const folders = testFolders([...placed.keys()], extra, edges);
   const linkCount = (links) => [...links].filter((l) => testLink(l, ids)).length;
 
@@ -303,7 +308,7 @@ export function attachTests({ arch, model, nodes, files, owner, edges, globsAt }
   for (const t of placed.values()) if (t.placed === 'glob' && !withCode.has(t.node) && !hasParts.has(t.node)) onlyTests.set(t.node, (onlyTests.get(t.node) || 0) + 1);
   for (const [id, n] of onlyTests) warnings.push(`node "${id}" holds only test files (${n}). On a map with lanes a test is counted on the module it tests and is not drawn, so this part shows up empty: take it out, and its tests go to the modules they import.${[...placed].some(([p, t]) => t.node === id && folders.some((f) => p.startsWith(`${f.folder}/`))) ? ' If it is product code in a folder with a test-like name, list it in "tests.exclude".' : ''}`);
 
-  const line = (c) => c.placed === 'imports' ? `${c.file} → ${c.node}  (by imports: ${c.files} of the ${plural(c.of, 'file')} it imports)`
+  const line = (c) => c.placed === 'imports' ? `${c.file} → ${c.node}  (by imports${c.weak ? ', weak' : ''}: ${c.files} of the ${plural(c.of, 'file')} it imports)`
     : c.placed === 'directory' ? `${c.file} → ${c.node}  (by directory: the nearest code is in ${c.dir ? `${c.dir}/` : 'the top folder'})`
       : `${c.file}  (not placed: it stays ${c.from === 'unassigned' ? 'unassigned' : `on ${c.from}`})`;
   return {
