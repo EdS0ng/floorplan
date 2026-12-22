@@ -91,6 +91,19 @@ test('the TESTS lines schema.md quotes are the ones its example prints', () => {
   ]);
 });
 
+test('the change plan schema.md shows works on its full example, and the PLANS line it quotes is the one printed', () => {
+  const plan = JSON.parse(/## Change plans[\s\S]*?```json\n([\s\S]*?)```/.exec(SCHEMA_DOC)[1]);
+  const file = path.join(shop, 'floorplan', 'plans', `${plan.id}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(plan));
+  try {
+    const result = JSON.parse(run('build.mjs', shop, '--no-claude-md', '--json'));
+    assert.deepEqual([result.ok, result.warnings], [true, []]);
+    const line = result.report.split('\n').find((l) => l.startsWith(`  ${plan.id} (`)).trim();
+    assert.ok(SCHEMA_DOC.includes(`\`${line}\``), line);
+  } finally { fs.rmSync(path.dirname(file), { recursive: true }); run('build.mjs', shop, '--no-claude-md'); }
+});
+
 // ---------- the lines the documents quote ----------
 const SKILL_DOC = read('SKILL.md'), GUIDE = read('references/choosing-boundaries.md');
 /** Builds the example after `change` and returns what the build said, whether or not it worked. */

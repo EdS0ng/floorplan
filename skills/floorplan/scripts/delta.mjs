@@ -3,10 +3,12 @@
 // is now, compares the two, and writes floorplan/.cache/delta.json. Then it updates the map, which draws the
 // change as recent work (lib/delta.mjs says when a delta is fresh enough to be drawn).
 //
-// usage: node delta.mjs [root] [--base <ref>] [--no-build] [--json] [--unattended]
+// usage: node delta.mjs [root] [--base <ref>] [--plan <slug>] [--no-build] [--json] [--unattended]
 //
 // --base      the commit to compare with. Left out: where this branch left the default branch, so commits and
 //             uncommitted work both count; on the default branch itself, what isn't pushed or committed.
+// --plan      a change plan (floorplan/plans/<slug>.json) to compare with: what the change did that the plan does
+//             not say ("unplanned"), and what the plan says that is not done ("untouched").
 // --no-build  only write delta.json. The next build draws it while it is fresh.
 // --json      prints one JSON object (floorplan/delta-result@1).
 //
@@ -21,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, mapDir, gitRun, gitInfo, keepOutOfGit, startScript, unattendedMode, printJson, readJsonFile } from './lib/common.mjs';
 import { modelOn } from './lib/model.mjs';
 import { outsideMap } from './lib/tracked.mjs';
+import { readPlans, resolvePlan, comparePlan, planRef } from './lib/plans.mjs';
 import { DELTA_SCHEMA, deltaFile, compareMaps, resolveBase, changedFiles, comparableArch, fingerprint, shortCommit } from './lib/delta.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +72,16 @@ async function graphOf(from, arch, name) {
   return { scan, graph: readJsonFile(path.join(out, 'graph.json')), unresolved: scanned.counts.unresolvedImports };
 }
 
+/** The plan --plan names, or a stop that says which there are. */
+function findPlan(dir, slug) {
+  if (slug === true) throw new Stop('--plan needs the name of a change plan: the file name in floorplan/plans/, without .json');
+  const { plans, warnings } = readPlans(dir);
+  const plan = plans.find((p) => p.id === String(slug));
+  if (plan) return plan;
+  const problems = warnings.filter((w) => w.startsWith(`plans/${slug}.json `));
+  throw new Stop(problems[0] || `There is no change plan "${slug}" in floorplan/plans/. ${plans.length ? `There is: ${plans.map((p) => p.id).join(', ')}` : 'There are none'}.`);
+}
+
 async function makeDelta(dir) {
   const archFile = path.join(dir, 'architecture.json');
   if (!fs.existsSync(archFile)) throw new Stop('No map here (floorplan/architecture.json). Make the map first.');
@@ -77,6 +90,8 @@ async function makeDelta(dir) {
   let arch;
   try { arch = readJsonFile(archFile); } catch (e) { throw new Stop(`architecture.json is not valid JSON: ${e.message}`); }
   if (!modelOn(arch)) throw new Stop('A delta needs the levels of a map with lanes, and architecture.json declares no "lanes". Add them first (references/schema.md).');
+
+  const plan = args.plan === undefined ? null : findPlan(dir, args.plan);
 
   const top = gitRun(root, ['rev-parse', '--show-toplevel']);
   if (top.out === null) throw new Stop(`A delta compares two states of one git repo, and git can't read one here: ${top.error}`);
@@ -104,11 +119,17 @@ async function makeDelta(dir) {
   const { warnings, altitude, why, ...rest } = compareMaps(then.graph, now.graph, { changes });
   if (source === 'current') warnings.push(`${base.ref} has no committed architecture.json, so today's was used for both sides. A part or lane that is new since then does not show as new.`);
   if (then.unresolved > now.unresolved) warnings.push(`${then.unresolved} imports could not be followed at the base, and ${now.unresolved} now. The base is mapped without node_modules and other untracked files, so some links may look new that are not.`);
+  let compared = {};
+  if (plan) {
+    const r = resolvePlan(plan, now.graph, { delta: rest });
+    warnings.push(...r.warnings);
+    compared = { plan: planRef(r.plan, plan), ...comparePlan(r.plan, rest, then.graph, now.graph) };
+  }
   const { head, branch } = gitInfo(root);
   const delta = {
     schema: DELTA_SCHEMA, at: new Date().toISOString(), base,
     head: { commit: head, branch: branch === 'HEAD' ? null : branch, uncommitted: !!gitRun(root, ['--no-optional-locks', 'status', '--porcelain', ...outsideMap(root, dir)]).out },
-    arch: source, altitude, why, warnings, ...rest,
+    arch: source, altitude, why, warnings, ...rest, ...compared,
     unresolved: { base: then.unresolved, head: now.unresolved },
     fingerprint: fingerprint({ scan: now.scan, arch, changes }),
   };
@@ -159,6 +180,12 @@ if (delta) {
   report.push(`  links   ${['system', 'domain', 'module'].map(l).join(' · ')}`);
   report.push(`  files   ${n(delta.files)}${delta.files.offMap.length ? ` · ${delta.files.offMap.length} not on the map` : ''}`);
   report.push(`  tests   ${n(delta.tests)}`);
+  if (delta.plan) {
+    report.push(`PLAN  ${delta.plan.id}: ${delta.plan.landed} of ${delta.plan.ops} ops landed · planned altitude ${delta.plan.altitude}`);
+    const list = (title, entries) => { report.push(`  ${title}: ${entries.length || 'nothing'}`); for (const e of entries.slice(0, 20)) report.push(`    ${e.text}`); if (entries.length > 20) report.push(`    … and ${entries.length - 20} more in delta.json`); };
+    list('unplanned (done, and not in the plan)', delta.unplanned);
+    list('untouched (in the plan, and not done)', delta.untouched);
+  }
   for (const w of delta.warnings) report.push(`  ! ${w}`);
   report.push('✓ wrote floorplan/.cache/delta.json');
   if (map !== 'left') report.push(drawn ? `✓ ${map} the map, with the change drawn on it` : `! ${map} the map, but the code changed meanwhile, so the change is not drawn. Run delta.mjs again.`);

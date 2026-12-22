@@ -2,7 +2,7 @@
 
 `floorplan/architecture.json` describes the structure: systems, domains, modules, outside services, flows. How to choose them is in [choosing-boundaries.md](choosing-boundaries.md). Names and descriptions for individual files and routes go in `floorplan/descriptions/*.json` instead (see [writing-descriptions.md](writing-descriptions.md)). They're kept separate so parallel agents can write them without conflicts. `build.mjs` checks both against the scan and reports problems by field.
 
-Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#tests) · [nodes](#nodes) · [lane, role and level](#lane-role-and-level) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Full example](#full-example)
+Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#tests) · [nodes](#nodes) · [lane, role and level](#lane-role-and-level) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Change plans](#change-plans) · [Full example](#full-example)
 
 ## Top level
 
@@ -204,6 +204,57 @@ Good candidates:
 | `items[].note` | 1–2 plain sentences: what changed on this card, and how it serves the request |
 
 `{ "tasks": [] }` clears all highlights.
+
+## Change plans
+
+A change plan says how a change that isn't built yet alters the map: which parts it adds, changes or removes, and which links. Each is a file of its own, `floorplan/plans/<slug>.json`. The build draws the open ones over the map, under a **Changes** button, and never in it: planned parts are in no board, count, Health check or lookup of the real map. A change plan is not a blueprint, which is `plan.json` and describes a whole system before it has code.
+
+```json
+{
+  "$schema": "floorplan/change-plan@1",
+  "id": "gift-cards", "title": "Pay with a gift card", "request": "Let customers pay with a gift card.", "status": "proposed",
+  "ops": [
+    { "op": "add", "node": { "id": "shop.orders.gift-cards", "parent": "shop.orders", "lane": "api", "label": "Gift cards", "summary": "Keeps the balance of every gift card." }, "note": "The balance lives apart from the order." },
+    { "op": "change", "node": "shop.orders.server", "interface": true, "note": "Takes a card number with the order." },
+    { "op": "remove", "node": "shop.reports", "note": "The bank's own reports replace it." },
+    { "op": "link", "from": "shop.orders.server", "to": "shop.orders.gift-cards", "kind": "import", "note": "Takes the amount off the balance." },
+    { "op": "unlink", "from": "shop.orders.pages", "to": "shop.basics.prices", "kind": "import", "note": "The server sends prices as text." }
+  ]
+}
+```
+
+| field | required | meaning |
+|---|---|---|
+| `$schema` | yes | `"floorplan/change-plan@1"` |
+| `id` | no | the file name without `.json`. A plan always goes by its file name |
+| `title` | yes | a few words |
+| `request` | no | what was asked for |
+| `status` | no | `proposed` (the default) or `approved`: open, drawn on the map. `done` or `dropped`: closed, listed by `query.mjs overview` and not drawn |
+| `ops` | yes | the changes, each with an optional `note` that says why |
+
+| op | fields | what it says | landed when |
+|---|---|---|---|
+| `add` | `node`: `id` and `label`, and as needed `parent`, `lane`, `kind`, `role`, `level`, `summary`, with the meanings they have under [nodes](#nodes) | a new part. With `"kind": "external"`, a new outside service. A plan can add a part and the parts in it | a node with that id is on the map, under the planned parent and in the planned lane |
+| `change` | `node`: an id. `interface: true` when what other parts import from it changes | the code of a part changes | a fresh [delta](#deltas) shows a change in the part, or with `interface` a change in what it exports to others. Without a delta it can't be told |
+| `remove` | `node`: an id | the part goes, with the parts in it, its files and its links | no node with that id is on the map. So a mistyped id counts as landed: check the count in the build's report |
+| `link` | `from`, `to`: node ids. `kind`: a kind from [edges](#edges) | a new connection. An end can be a part the same plan adds | the map has a link of that kind from inside `from` to inside `to` |
+| `unlink` | the same | a connection that goes | the map has no such link |
+
+- **Landed** means the map already matches the op. The build works it out each time; nothing writes it into the plan. Imports and matched web requests land by themselves. A link of another kind lands once it is an `edges` entry in architecture.json.
+- **Altitude** is the highest level the plan reaches, by the delta's rule on the map with all the ops done. It stays the same while ops land.
+- The build prints one line per plan: `gift-cards (proposed): altitude domain · 0 of 5 ops landed`.
+- Problems are only ever warnings. A file that isn't valid JSON, has another `$schema`, or has an unknown op is left out whole. An op that names something that isn't on the map is left out alone.
+- Change plans need a map with `lanes`. On a map without them, `plans/` gives one warning and is ignored.
+- `"git": "authored"` keeps `plans/*.json` in git. An exported copy of the map never holds a plan.
+
+### Deltas
+
+`delta.mjs` compares the map of the code now with the map at a base commit, and writes `floorplan/.cache/delta.json`. With `--plan <slug>` it also compares the change with a plan, and adds:
+- `plan`: the plan's id, title, altitude, and how many of its ops landed.
+- `unplanned`: what the change did that the plan doesn't say. Entries read like ops, with a `text` in plain words. A `change` entry has the `files` that changed, `interface` when exports changed, and `fields` when its place on the map did. A new or removed lane has `lane` in place of `node`.
+- `untouched`: the plan's ops that aren't on the map after the change.
+
+What follows from an op counts as planned: everything inside a part the plan adds, the links that go with a removed part, and edits in the part a planned link starts from. Test files, and files that aren't on the map, aren't compared.
 
 ## Full example
 

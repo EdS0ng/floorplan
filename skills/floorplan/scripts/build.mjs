@@ -22,6 +22,7 @@ import { detectAgent } from './lib/agent.mjs';
 import { prepareModel, checkModel, nodeFields, metaModel } from './lib/model.mjs'; // fp2
 import { attachTests, splitTestLinks } from './lib/tests.mjs'; // fp2
 import { foldDelta, withDeltaTask, writeGraphOnly } from './lib/delta.mjs'; // fp2
+import { foldPlans } from './lib/plans.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, '..');
@@ -497,6 +498,11 @@ for (const n of nodes) {
   warn(`node "${n.id}" holds ${mine.length} files and no smaller parts, and they sit in folders that could each be one: ${big.slice(0, 6).map(([d, c]) => `${d}/ (${c})`).join(', ')}${big.length > 6 ? '…' : ''}. Consider children by feature area ("Second level" in references/choosing-boundaries.md).`);
 }
 
+// fp2: change plans (plans/*.json, lib/plans.mjs) go into graph.plans, next to the map and never in it. Their problems are only warnings.
+const planned = errors.length ? { delta: fold.delta, report: [] } : foldPlans({ dir: outDir, model, blueprint: !!scan.blueprint, nodes, links: [...links.values()], delta: fold.delta || null, scrubFields, didYouMean,
+  files: included.map((f) => ({ p: f.path, n: owner.get(f.path), ...(tests.is(f.path) ? { t: 1 } : {}) })) });
+planned.warnings?.forEach(warn);
+
 // secrets hidden from the map: first among the warnings, by file, naming each field but never the value
 let warnedSecrets = 0;
 function secretWarnings() {
@@ -537,6 +543,7 @@ if (leftOut.line) report.push(leftOut.line);
 report.push(`LINKS  ${[...links.values()].length} (${Object.entries(byKind).map(([k, v]) => `${k} ${v}`).join(', ')})`);
 report.push(...tests.report(links.values())); // fp2: the TESTS line, and each test file that was placed by a guess
 report.push(...fold.report); // fp2: the DELTA lines, only when there is a delta.json
+report.push(...planned.report); // fp2: the PLANS lines, only when there is a plan
 const describedFiles = included.filter((f) => fileDesc.get(f.path)?.d || f.desc).length;
 const describedRoutes = routesIn.filter((r) => routeDesc.get(routeKey(r))?.d || r.desc).length;
 const noSummary = nodes.filter((n) => n?.id && !isStr(n.summary)).map((n) => n.id);
@@ -560,6 +567,7 @@ const result = (extra) => ({
   nodes: nodes.filter((n) => n?.id && !n.parent && stats.has(n.id)).map((n) => ({ id: n.id, kind: n.kind, files: stats.get(n.id).files, loc: stats.get(n.id).loc })),
   links: { total: links.size, byKind },
   ...(tests.on ? { tests: tests.result(links.values()) } : {}), // fp2
+  ...(planned.result ? { plans: planned.result } : {}), // fp2
   descriptions: {
     files: { described: describedFiles, total: included.length },
     routes: { described: describedRoutes, total: routesIn.length },
@@ -628,7 +636,8 @@ const graph = {
   flows: outFlows,
   tour: outTour,
   ...(outRecent?.items.length ? { recent: outRecent } : {}),
-  ...(fold.delta ? { delta: fold.delta } : {}), // fp2
+  ...(planned.delta ? { delta: planned.delta } : {}), // fp2
+  ...(planned.plans ? { plans: planned.plans } : {}), // fp2
 };
 // fp2: --graph-only writes graph.json and nothing else, for a graph that is only compared with another (delta.mjs)
 if (args['graph-only']) {

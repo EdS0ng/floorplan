@@ -832,6 +832,17 @@ function chain(item) {
   chainCache.set(item, out);
   return out;
 }
+// fp2: the change plan drawn over the map, if any (assets/ui/26-changes.js sets it). Its new parts go into nodes and
+// parentOf, and its links stay here. G never holds them, so lookups, lists and counts are about the code only.
+let planned = { nodes: [], links: [], gone: new Set(), marks: new Map() };
+function setPlanned(p) {
+  for (const n of planned.nodes) { nodes.delete(n.id); parentOf.delete('n:' + n.id); }
+  planned = p;
+  for (const n of p.nodes) { nodes.set(n.id, n); parentOf.set('n:' + n.id, n.parent ? 'n:' + n.parent : 'root'); }
+  chainCache.clear();
+}
+const plannedIn = (item) => planned.nodes.map((n) => 'n:' + n.id).filter((id) => parentOf.get(id) === item);
+const linkPlan = (l) => l.plan || (planned.gone.has(l) ? 'remove' : ''); // 'add', 'remove' or '': part of a merged link's key
 // Recent work (G.recent): the cards Claude just changed, and how many changes sit inside each part
 const recentTasks = G.recent?.tasks || [];
 const recentBy = new Map();
@@ -861,7 +872,7 @@ function info(item) {
 const connEntity = (id) => id.replace(/^x:(in|out):/, '');
 const nameOf = (item) => info(item.startsWith('x:') ? connEntity(item) : item).name;
 // in plain mode a file opens only when it has endpoints to show (its exports are developer detail)
-const visibleKids = (item) => (kids.get(item) || []).filter((k) => technical() || !k.startsWith('s:'));
+const visibleKids = (item) => [...(kids.get(item) || []), ...plannedIn(item)].filter((k) => technical() || !k.startsWith('s:'));
 const drillable = (item) => /^(n:|d:|f:)/.test(item) && visibleKids(item).length > 0;
 const methodVar = (m) => `var(--m-${m in METHODS ? m : 'ANY'})`;
 const colorOf = (i) => i.type === 'route' ? methodVar(i.r.m) : `var(--n-${i.type === 'node' ? i.kind : i.type === 'symbol' ? 'symbol' : i.type})`;
@@ -914,12 +925,12 @@ function buildAnswerView() {
   const viaHidden = (x) => [...new Set((importersOf.get(x) || []).map(up).filter(Boolean))];
   const agg = new Map();
   const add = (a, b, l, w) => {
-    const key = `${a}>${b}>${l.k}`;
+    const plan = linkPlan(l), key = `${a}>${b}>${l.k}${plan}`; // fp2: plan
     let e = agg.get(key);
-    if (!e) { e = { id: 'e' + agg.size, a, b, k: l.k, w: 0, links: [] }; agg.set(key, e); }
+    if (!e) { e = { id: 'e' + agg.size, a, b, k: l.k, w: 0, links: [], plan }; agg.set(key, e); }
     e.w += w; if (!e.links.includes(l)) e.links.push(l);
   };
-  for (const l of G.links) {
+  for (const l of [...G.links, ...planned.links]) { // fp2: planned
     if (!state.kinds[l.k]) continue;
     let srcs = proj(l.a), dsts = proj(l.b, l.names);
     if (!srcs.length && l.k === 'http' && l.a.startsWith('f:') && dsts.length) srcs = viaHidden(l.a);
@@ -951,14 +962,14 @@ function buildView(container) {
   const ctx = { container, vis: new Set(visible), cchain: new Set(chain(container)) };
   const agg = new Map(), connectors = new Map();
   const add = (a, b, l, w = l.w) => {
-    const key = `${a}>${b}>${l.k}`;
+    const plan = linkPlan(l), key = `${a}>${b}>${l.k}${plan}`; // fp2: plan
     let e = agg.get(key);
-    if (!e) { e = { id: 'e' + agg.size, a, b, k: l.k, w: 0, links: [] }; agg.set(key, e); }
+    if (!e) { e = { id: 'e' + agg.size, a, b, k: l.k, w: 0, links: [], plan }; agg.set(key, e); }
     e.w += w; if (!e.links.includes(l)) e.links.push(l);
   };
   const conn = (side, entity) => { const id = `x:${side}:${entity}`; if (!connectors.has(id)) connectors.set(id, { id, side, entity }); return id; };
 
-  for (const l of G.links) {
+  for (const l of [...G.links, ...planned.links]) { // fp2: planned
     if (!state.kinds[l.k]) continue;
     if (isFile) {
       const fid = container, f = files.get(fid.slice(2));
@@ -1014,7 +1025,9 @@ function cardFoot(item) {
   else if (i.type === 'file') { const nr = (routesByFile.get(i.f.p) || []).length; size = nr ? plural(nr, 'endpoint') : ''; }
   if (i.type === 'node' && i.n.stats?.tests) size = [size, h(plural(i.n.stats.tests, 'test'))].filter(Boolean).join(' · '); // fp2: the tests of this part and of the parts in it
   const rec = recentOf(item), inside = recentIn.get(item.startsWith('m:') ? 'f:' + item.slice(2) : item);
-  const pill = rec ? `<span class="rw">${recentLabel(rec)}</span>` : inside ? `<span class="rw soft">${inside.length} changed</span>` : '';
+  const mark = planned.marks.get(item); // fp2: while a plan is shown, its tag takes the place of the recent-work one
+  if (mark?.ghost) size = '';
+  const pill = mark ? `<span class="rw plan">${h(mark.label)}</span>` : rec ? `<span class="rw">${recentLabel(rec)}</span>` : inside ? `<span class="rw soft">${inside.length} changed</span>` : '';
   return size || pill ? `<div class="foot">${size ? `<span class="meta">${size}</span>` : '<span></span>'}${pill}</div>` : '';
 }
 /** Extra height a card needs beyond its base size: a footer, and a title long enough to wrap. */
@@ -1055,6 +1068,7 @@ function cardHTML(item) {
   const noteHTML = note ? `<div class="anote"><b>${note.n}</b><span>${h(note.text)}</span></div>` : '';
   if (recentOf(item)) cls += ' recent';
   else if (recentIn.get(item.startsWith('m:') ? 'f:' + item.slice(2) : item)) cls += ' recent-in';
+  if (planned.marks.has(item)) cls += ` ${planned.marks.get(item).cls}`; // fp2
   return `<div class="card ${cls}" style="--c:${colorOf(i)}"><div class="head">${head}</div>${title}${desc}${noteHTML}${cardFoot(item)}</div>`;
 }
 function connectorHTML(c) {
@@ -1186,12 +1200,12 @@ function draw(view, res) {
     if (!s) continue;
     const pts = [s.startPoint, ...(s.bendPoints || []), s.endPoint];
     const d = roundedPath(pts, 14);
-    const g = el('g', { class: `edge k-${e.k}`, style: `color:var(--k-${e.k})` }, gEdges);
+    const g = el('g', { class: `edge k-${e.k}${e.plan && ` plan-${e.plan}`}`, style: `color:var(--k-${e.k})` }, gEdges);
     const width = 1.3 + Math.min(4, Math.log2(e.w + 1)) * 0.5;
     el('path', { class: 'trace', d, 'stroke-width': width.toFixed(2) }, g);
     el('path', { class: 'flow', d }, g);
     el('path', { class: 'hit', d }, g);
-    const pg = el('g', { class: `edge k-${e.k}`, style: `color:var(--k-${e.k})` }, gPorts);
+    const pg = el('g', { class: `edge k-${e.k}${e.plan && ` plan-${e.plan}`}`, style: `color:var(--k-${e.k})` }, gPorts);
     el('circle', { class: 'port', cx: s.startPoint.x, cy: s.startPoint.y, r: 3.4 }, pg);
     el('circle', { class: 'port', cx: s.endPoint.x, cy: s.endPoint.y, r: 3.4 }, pg);
     g.addEventListener('mouseenter', (ev) => showTip(ev, edgeTip(e)));
@@ -1306,7 +1320,7 @@ function itemMenu(id) {
     id.startsWith('x:') ? { label: `Go to ${i.name}`, icon: 'right', hint: '2×click', run: () => reveal(real) }
       : drillable(real) && state.container !== real ? { label: 'Open', icon: 'drill', hint: '2×click', run: () => open(real) } : null,
     state.container === 'q:answer' && !id.startsWith('x:') ? { label: 'Show on the map', icon: 'external', run: () => reveal(real) } : null,
-    EXPORTED ? (HOST_ASK ? { label: 'Ask about this', icon: 'spark', run: () => askHost([real]) } : null) : { label: 'Ask about this', icon: 'spark', run: () => addAskContext(real) },
+    EXPORTED ? (HOST_ASK ? { label: 'Ask about this', icon: 'spark', run: () => askHost([real]) } : null) : Q.exists(real) ? { label: 'Ask about this', icon: 'spark', run: () => addAskContext(real) } : null, // fp2: not about a planned part
     { label: 'Show details', icon: 'panel', run: () => { setPanel(true); if (id.startsWith('x:')) reveal(real); else select(id); } },
     '-',
     path ? { label: i.type === 'route' ? 'Copy endpoint' : 'Copy path', icon: 'copy', run: () => copy(path) } : null,
@@ -2482,6 +2496,7 @@ window.Floorplan = Object.freeze({
   // model helpers
   info, chain, children: (id) => visibleKids(id), parentOf: (id) => parentOf.get(id), exists: (id) => Q.exists(id),
   files, nodes, routes, colorOf, iconKey,
+  setPlanned, // fp2
   // html helpers
   h, hk, revealHidden, icon, iconI, fmt, plural, md,
   // navigation

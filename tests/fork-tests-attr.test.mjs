@@ -550,7 +550,7 @@ const viewerModel = () => {
     '({ parentOf, kids, files, dirs, index, cardFoot })',
   ].join('\n');
   const info = (item) => ({ type: 'node', n: graph.nodes.find((n) => n.id === item.slice(2)) });
-  return vm.runInNewContext(src, { G: graph, info, statsOf: (item) => info(item).n.stats, recentOf: () => null, recentIn: new Map(), recentLabel: () => '', h: (s) => `<${s}>` });
+  return vm.runInNewContext(src, { G: graph, info, statsOf: (item) => info(item).n.stats, recentOf: () => null, recentIn: new Map(), recentLabel: () => '', planned: { marks: new Map() }, h: (s) => `<${s}>` });
 };
 
 test('a map with lanes: the viewer keeps test files off every board and out of the search, and still knows them', () => {

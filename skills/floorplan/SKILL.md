@@ -4,6 +4,7 @@ description: "Draw a floorplan of an app's codebase (one repo or several side by
 argument-hint: "[path-to-codebase-root] [--refresh]"
 allowed-tools:
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/build.mjs *)
+  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/delta.mjs *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/describe.mjs *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/open.mjs *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/plan.mjs *)
@@ -68,6 +69,20 @@ A typical refresh after a few hours of work is a handful of worksheet entries. T
 **A fresh clone.** A map with `"git": "authored"` comes with the code: a clone has `architecture.json` and `descriptions/`, but no `graph.json` yet. The status above then says `map kept in git, not built in this copy yet`. Run the same refresh.mjs. It scans and builds the map first, and says so in its report. Leave `architecture.json` as it is: it's the team's map, not a leftover to write again. If the build names errors, change only what they name.
 
 **A map without `lanes`** was made the older way: no levels or columns, and tests as ordinary files. Refresh it as it is. Move it to `lanes` only when the user asks for that. Then rework architecture.json with [references/choosing-boundaries.md](references/choosing-boundaries.md), keep the ids and summaries that still fit, take out the Tests nodes, and add `lanes` and `"git": "authored"`.
+
+## Show what a change does to the map
+
+Both of these need a map with `lanes`. Both name an **altitude**: the highest level the change reaches (`system`, `domain`, `module`, `code` or `none`), and why.
+
+**A change that is made.** To see what a code change does to the map, run `node ${CLAUDE_SKILL_DIR}/scripts/delta.mjs <root>` (`--base <ref>` for another starting point). It reports the altitude and why, and draws the change as recent work.
+
+**A change that is only planned.** When the user wants to see a planned change on the map, write a **change plan**, `floorplan/plans/<slug>.json`: the parts to add, change or remove, and the links to add or remove. The format is in [references/schema.md#change-plans](references/schema.md#change-plans). Then:
+1. Run build.mjs. The `PLANS` lines give the plan's altitude and how many of its ops landed. Fix the warnings that name the file.
+2. Show it with open.mjs. The map's **Changes** button draws the plan over the map. The plan never becomes part of the map itself, so don't add its parts to architecture.json until the code exists.
+3. Once the code is written, give the new code its nodes in architecture.json, then run `node ${CLAUDE_SKILL_DIR}/scripts/delta.mjs <root> --plan <slug>`. `unplanned` is what the change did that the plan doesn't say, and `untouched` is what the plan says that isn't done. Report both to the user.
+4. When all of it landed, set the plan's `status` to `"done"`.
+
+A change plan is not a blueprint. A blueprint (`plan.json`) is a whole system with no code yet. Keep the plan files on refresh, and change them only when the plan changes.
 
 ## Workflow (first run)
 
