@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileGlob, globProblem, parseArgs, fmtNum, mapDir, keepOutOfGit, toPosix, unattendedMode, printJson, readJsonFile, notMapped } from './lib/common.mjs';
+import { gitMode, gitModeError, AUTHORED_NOTE } from './lib/tracked.mjs'; // fp2
 import { fallbackFileName, fallbackRouteName, routeKey, jargonIn } from './lib/names.mjs';
 import { buildHealth, withDismissed, dismissalFor, maskSecrets } from './lib/health.mjs';
 import { scriptJson, scriptCode, withPolicy, editorTemplate } from '../assets/page-safety.mjs';
@@ -159,6 +160,8 @@ const ignoreGlobs = globsAt(isStrArr(arch.ignore) ? arch.ignore : [], 'ignore');
 const AUDIENCES = ['everyone', 'developers'];
 if (arch.audience !== undefined && !AUDIENCES.includes(arch.audience)) err(`audience "${arch.audience}" must be one of ${AUDIENCES.join(', ')}${didYouMean(String(arch.audience), AUDIENCES)}`);
 const audience = AUDIENCES.includes(arch.audience) ? arch.audience : 'everyone';
+// fp2: "git": "authored" leaves the map's authored files for git to track (lib/tracked.mjs); it's the only value
+{ const problem = gitModeError(arch, didYouMean); if (problem) err(problem); }
 // the editor "Open in editor" opens: a preset's name or a link template (assets/page-safety.mjs); VS Code if unset
 const editor = editorTemplate(arch.editor);
 if (editor.error) err(`editor ${editor.error}`);
@@ -637,7 +640,7 @@ if (graph.health?.issues && fs.existsSync(dismissedFile)) {
     for (const w of secretWarnings()) { warn(w); report.push(`! ${w}`); } } catch (e) { warn(`health-dismissed.json is not valid JSON: ${e.message}`); }
 }
 fs.mkdirSync(outDir, { recursive: true });
-const trackedWarning = keepOutOfGit(outDir);
+const trackedWarning = keepOutOfGit(outDir, gitMode(arch)); // fp2: the mode this architecture.json asks for
 fs.writeFileSync(path.join(outDir, 'graph.json'), JSON.stringify(graph, null, 0));
 
 const template = fs.readFileSync(path.join(SKILL_DIR, 'assets', 'viewer.html'), 'utf8');
@@ -718,7 +721,7 @@ let claudeNote = null;
 if (scan.blueprint) report.push('BLUEPRINT  planned, not built yet: drawn from floorplan/plan.json');
 else if (unattended) report.push(`CLAUDE.LOCAL.MD  ${claudeNote = 'left alone (unattended mode writes only inside the map folder)'}`);
 else if (agent === 'claude' && !args['no-claude-md']) report.push(`CLAUDE.LOCAL.MD  ${claudeNote = writeClaudeMd(root, outDir, { add: !!args['claude-md'] })}`);
-report.push(trackedWarning ? `GIT  ! ${trackedWarning}` : 'GIT  floorplan/ is kept out of git (it ignores itself)');
+report.push(trackedWarning ? `GIT  ! ${trackedWarning}` : gitMode(arch) ? `GIT  ${AUTHORED_NOTE}` : 'GIT  floorplan/ is kept out of git (it ignores itself)'); // fp2: the authored line
 report.push('');
 report.push(`✓ wrote ${path.relative(root, path.join(outDir, 'index.html'))} (${fmtNum(Math.round(html.length / 1024))} KB) and graph.json`);
 if (pct > 10) report.push(`  Unassigned is ${pct.toFixed(0)}%: add nodes or globs for the directories above (or "ignore" them) and rebuild.`);
@@ -733,7 +736,7 @@ else {
     } : null,
     screens: graph.screens?.length || 0,
     recentWork: { cards: graph.recent?.items.length || 0, tasks: graph.recent?.tasks.length || 0, file: fs.existsSync(recentFile) },
-    notes: { claudeLocalMd: claudeNote, git: trackedWarning || null },
+    notes: { claudeLocalMd: claudeNote, git: trackedWarning || null, ...(gitMode(arch) ? { gitMode: gitMode(arch) } : {}) }, // fp2: gitMode, only on a map kept in git
     // files written in the map folder; anything outside it is described in notes.claudeLocalMd (never in unattended mode)
     wrote: [
       path.join(outDir, '.gitignore'), path.join(outDir, 'graph.json'), path.join(outDir, 'index.html'),

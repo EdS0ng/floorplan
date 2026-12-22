@@ -15,6 +15,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileGlob, globProblem, parseArgs, mapDir, unattendedMode, printJson, readJsonFile } from './lib/common.mjs';
+import { isUnbuiltClone } from './lib/tracked.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -24,6 +25,36 @@ const root = path.resolve(args._[0] || '.');
 const outDir = mapDir(root);
 const graphFile = path.join(outDir, 'graph.json');
 const archFile = path.join(outDir, 'architecture.json');
+// fp2: a map kept in git ("git": "authored", lib/tracked.mjs) reaches a fresh clone as architecture.json with no
+// graph.json. It is scanned and built here first, so the steps below have a map to compare with: asking for a
+// first map would write the committed architecture.json again. `fresh` keeps that scan and build, which steps 1
+// and 5 use instead of running theirs. A scan or build that fails is reported the way those steps report it.
+let fresh = null;
+if (isUnbuiltClone(outDir)) {
+  const runJson = (script) => {
+    let out = '', ok = true;
+    try { out = execFileSync(process.execPath, [path.join(HERE, script), root, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }); }
+    catch (e) { out = String(e.stdout || ''); ok = false; }
+    try { const result = JSON.parse(out); return { ok, result, text: result.report ?? '' }; }
+    catch { return { ok: false, result: null, text: out }; }
+  };
+  const stop = async (result, report, code) => {
+    if (args.json) await printJson({ schema: SCHEMA, ok: false, map: true, blueprint: false, ...result, report }, code);
+    console.log(`${report}\n\nNEXT\n  1. ${result.next[0].text}`);
+    process.exit(code);
+  };
+  const scanned = runJson('scan.mjs');
+  if (!scanned.ok) {
+    const errors = scanned.result?.errors?.length ? scanned.result.errors : ['scan failed'];
+    await stop({ errors, scan: scanned.result, build: null, next: [{ code: 'fix_scan', text: 'Fix what stopped the scan (above), then run refresh.mjs again.' }] }, errors.map((m) => `✗ ${m}`).join('\n'), 1);
+  }
+  const first = runJson('build.mjs');
+  if (!first.ok) {
+    const errors = first.result?.errors?.length ? first.result.errors : ['build failed'];
+    await stop({ errors, build: first.result, next: [{ code: 'fix_build', text: 'Fix the build errors above in architecture.json, then run refresh.mjs again. The map is kept in git, so change only what the errors name.', errors }] }, first.text, unattended ? 1 : 0);
+  }
+  fresh = { scan: scanned.result, build: first };
+}
 if (!fs.existsSync(graphFile) || !fs.existsSync(archFile)) {
   const msg = 'No existing map here (floorplan/graph.json + architecture.json). Do a full run instead.';
   if (args.json) await printJson({ schema: SCHEMA, ok: false, map: false, errors: [msg], build: null, next: [{ code: 'first_map', text: msg }], report: msg }, unattended ? 1 : 0);
@@ -64,7 +95,7 @@ if (old.meta?.blueprint && !args['from-code']) {
 // ---------- 1. re-scan (no tokens) ----------
 let scanResult = null;
 try {
-  scanResult = JSON.parse(execFileSync(node, [path.join(HERE, 'scan.mjs'), root, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
+  scanResult = fresh?.scan ?? JSON.parse(execFileSync(node, [path.join(HERE, 'scan.mjs'), root, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })); // fp2: fresh
 } catch (e) {
   // only unattended mode fails a scan on purpose (a repo git can't list, or no files at all)
   let failed = null;
@@ -182,7 +213,7 @@ fs.writeFileSync(path.join(outDir, '.cache', 'changes.json'), JSON.stringify({
 }, null, 2));
 
 // ---------- 5. rebuild (no tokens) ----------
-const built = runBuild();
+const built = fresh?.build ?? runBuild(); // fp2: fresh
 const buildOut = built.text;
 const buildOk = built.ok;
 const B = built.result; // null only if the build crashed before it could report
@@ -195,6 +226,7 @@ L.push(`  files   +${created.length} new · −${deleted.length} deleted · ${re
 L.push(`  routes  +${newRoutes.size} new · −${goneRoutes.length - routeMoves.size} removed · ${routeMoves.size} re-pathed (descriptions carried over)`);
 L.push(`  descriptions: ${carried + routeCarried} carried over, ${pruned + routePruned} removed, ${flagged} flagged for review`);
 if (!before.values().next().value?.h) L.push('  (the previous map predates content fingerprints, so edits since then could not be detected; future refreshes will)');
+if (fresh) L.push('  (this copy had no built map, as after a fresh clone: it was scanned and built just now from the architecture.json and descriptions kept in git, so there was no earlier map to compare with)'); // fp2
 for (const p of scanResult?.problems || []) L.push(`  ! ${p.message}`);
 const byDir = new Map();
 for (const p of created) { const d = p.split('/').slice(0, -1).join('/'); byDir.set(d, (byDir.get(d) || 0) + 1); }

@@ -1,0 +1,118 @@
+// floorplan tracked mode (fp2): which of the map folder's files git keeps.
+//
+// By default the map folder ignores itself in git: nothing in it is committed, and a fresh clone has no map.
+// A map whose architecture.json says  "git": "authored"  leaves the files people write for git to track and
+// goes on ignoring the files the scripts generate. A fresh clone then holds the map's structure and its
+// descriptions, and refresh.mjs builds the rest. The mode is per map, and has nothing to do with "lanes".
+//
+// gitMode(arch)               — the mode an architecture.json asks for: "authored", or null for the default.
+// gitModeError(arch, hint)    — what is wrong with its "git" value, in the build's words, or null.
+// gitModeOf(dir)              — the mode of the map in a folder, read from the architecture.json there.
+// keepAuthored(dir, git)      — writes the folder's .gitignore for "authored", and returns a warning when git
+//                               tracks a file there that isn't an authored one. common.mjs's keepOutOfGit calls it.
+// isUnbuiltClone(dir)         — true for a map kept in git that was never built in this copy, as in a fresh clone.
+// outsideMap(repoDir, dir)    — git arguments that leave the map folder out of a repo's status, diff or log.
+//
+// This file imports nothing from common.mjs, because common.mjs imports this file.
+import fs from 'node:fs';
+import path from 'node:path';
+
+/** The values "git" takes. Without the key, the whole map folder stays out of git. */
+export const GIT_MODES = ['authored'];
+/** What "authored" leaves for git, next to the folder's own .gitignore: these files, and the JSON files in these folders. */
+export const AUTHORED_FILES = ['architecture.json', 'custom-flows.json', 'health-dismissed.json'];
+export const AUTHORED_DIRS = ['descriptions', 'plans'];
+
+/**
+ * The map folder's .gitignore in "authored" mode: everything is ignored, then the authored files are let back
+ * in. A folder takes two lines, one for the folder and one for its JSON files, because git never looks inside
+ * an ignored folder. The leading "/" ties each line to this folder, so a copy of architecture.json deeper down
+ * (the server keeps some under .cache/) stays ignored. recent-work.json is rewritten on every update, and
+ * everything else is generated, so they stay out.
+ */
+export const AUTHORED_IGNORE = [
+  '# Floorplan keeps the files people write in this folder in git, and ignores the ones it generates.',
+  '# That is "git": "authored" in architecture.json: take that line out to keep the whole folder out of git.',
+  '# The build rewrites this file.',
+  '*',
+  '!/.gitignore',
+  ...AUTHORED_FILES.map((f) => `!/${f}`),
+  ...AUTHORED_DIRS.flatMap((d) => [`!/${d}/`, `!/${d}/*.json`]),
+  '',
+].join('\n');
+
+const listWords = (words) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`);
+/** The build's GIT line for a map in "authored" mode with nothing to warn about (build.mjs puts "GIT  " before it). */
+export const AUTHORED_NOTE = `floorplan/ leaves its authored files for git to track ("git": "authored"): ${listWords([...AUTHORED_FILES, ...AUTHORED_DIRS.map((d) => `${d}/`)])}. The generated files stay ignored`;
+
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** The mode an architecture.json asks for: "authored", or null for the default (the whole folder stays out of git). */
+export const gitMode = (arch) => (isObj(arch) && arch.git === 'authored' ? 'authored' : null);
+
+/** What is wrong with architecture.json's "git" value, as a build error, or null. `didYouMean` is build.mjs's. */
+export function gitModeError(arch, didYouMean = () => '') {
+  if (!isObj(arch) || arch.git === undefined || GIT_MODES.includes(arch.git)) return null;
+  const said = String(JSON.stringify(arch.git)).slice(0, 60);
+  return `git ${said} must be "authored" (keep the files people write in git), or left out to keep the whole map folder out of git${didYouMean(String(arch.git), GIT_MODES)}`;
+}
+
+/**
+ * The mode of the map in `dir`, read from its architecture.json: "authored" or null. No architecture.json is
+ * the default. When the file can't say (it isn't valid JSON just now, or its "git" value is one the build
+ * rejects), the folder stays the way its .gitignore already has it, so a scan run in the middle of an edit
+ * doesn't take a tracked map's files out of git's sight.
+ */
+export function gitModeOf(dir) {
+  const file = path.join(dir, 'architecture.json');
+  if (!fs.existsSync(file)) return null;
+  let arch;
+  try { arch = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch {}
+  if (isObj(arch) && !gitModeError(arch)) return gitMode(arch);
+  try { return /^!\/architecture\.json\r?$/m.test(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8')) ? 'authored' : null; } catch { return null; }
+}
+
+/** True for a path (relative to the map folder, forward slashes) that "authored" mode leaves for git. */
+export const isAuthored = (p) => p === '.gitignore' || AUTHORED_FILES.includes(p) || AUTHORED_DIRS.some((d) => p.startsWith(`${d}/`) && /^[^/]+\.json$/.test(p.slice(d.length + 1)));
+
+/** A path as one argument of a command someone will paste into a shell. */
+const shellArg = (p) => (/^[\w.\/-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
+/** At most this many paths go into the command the warning prints. */
+const MAX_UNTRACK = 12;
+
+/**
+ * "authored" mode's side of keepOutOfGit: writes the map folder's .gitignore (only when it differs, so a build
+ * that changes nothing leaves a committed file alone) and returns a warning when git tracks files there that
+ * aren't authored ones, else null. Ignoring a file doesn't untrack it, so the warning gives the command that does.
+ * `git` runs git in the map folder: (args) => its output, or null when it fails.
+ */
+export function keepAuthored(dir, git) {
+  const gi = path.join(dir, '.gitignore');
+  fs.mkdirSync(dir, { recursive: true });
+  // a checkout that turned the line ends into CRLF holds the same file
+  try { if (!fs.existsSync(gi) || fs.readFileSync(gi, 'utf8').replace(/\r\n/g, '\n') !== AUTHORED_IGNORE) fs.writeFileSync(gi, AUTHORED_IGNORE); } catch {}
+  const stray = (git(['ls-files', '-z', '--', '.']) || '').split('\0').filter((p) => p && !isAuthored(p));
+  if (!stray.length) return null;
+  const rel = path.basename(dir);
+  // one argument per file or folder at the top; file by file inside descriptions/ and plans/, which hold authored files too
+  const targets = [...new Set(stray.map((p) => (AUTHORED_DIRS.includes(p.split('/')[0]) ? p : p.split('/')[0])))];
+  const more = targets.length > MAX_UNTRACK ? `; ${targets.length - MAX_UNTRACK} more are listed by: git ls-files ${rel}` : '';
+  return `${stray.length} generated file(s) in ${rel}/ are committed to git ("git": "authored" keeps only the authored files there); they stay tracked until you run: git rm -r --cached -- ${targets.slice(0, MAX_UNTRACK).map((t) => shellArg(`${rel}/${t}`)).join(' ')}  (this keeps the files on disk${more})`;
+}
+
+/**
+ * True for a map kept in git that was never built in this copy, which is what a fresh clone holds: its
+ * architecture.json says "authored", and there is no graph.json yet. A folder with a plan.json is a blueprint
+ * that was started, which plan.mjs draws, so it doesn't count.
+ */
+export const isUnbuiltClone = (dir) => !fs.existsSync(path.join(dir, 'graph.json')) && !fs.existsSync(path.join(dir, 'plan.json')) && gitModeOf(dir) === 'authored';
+
+/**
+ * Arguments to end a `git status`, `git diff` or `git log` with, so the map folder's own files don't count as
+ * the project's changes: in "authored" mode an edit to architecture.json is a real change in git, but it isn't
+ * work on the code. Nothing when the map folder is outside the repo.
+ */
+export function outsideMap(repoDir, dir) {
+  const rel = path.relative(repoDir, dir).replace(/\\/g, '/');
+  return !rel || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel) ? [] : ['--', '.', `:(exclude)${rel}`];
+}

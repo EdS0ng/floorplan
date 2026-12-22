@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { git, parseArgs, mapDir, unattendedMode, printJson, readJsonFile } from './lib/common.mjs';
+import { outsideMap } from './lib/tracked.mjs'; // fp2
 
 const args = parseArgs(process.argv.slice(2));
 unattendedMode(args);
@@ -77,8 +78,9 @@ data.since = since;
 for (const r of G.meta.repos || []) {
   const abs = path.join(root, r.path);
   const prefix = r.path === '.' ? '' : r.path + '/';
-  const status = (git(abs, ['status', '--porcelain=v1', '-uall']) || '').split('\n').filter(Boolean);
-  const log = (git(abs, ['log', `--since=${since}`, '--max-count=20', '--no-merges', '--name-only', '--date=short', '--format=@@%h %ad %s']) || '').trim();
+  // fp2: outsideMap leaves the map folder's own files, and commits that touch nothing else, out of the project's work
+  const status = (git(abs, ['status', '--porcelain=v1', '-uall', ...outsideMap(abs, dir)]) || '').split('\n').filter(Boolean);
+  const log = (git(abs, ['log', `--since=${since}`, '--max-count=20', '--no-merges', '--name-only', '--date=short', '--format=@@%h %ad %s', ...outsideMap(abs, dir)]) || '').trim();
   if (!status.length && !log) continue;
   const repo = { path: r.path, uncommitted: [], commits: [] };
   data.repos.push(repo);

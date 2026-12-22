@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { gitModeOf, keepAuthored } from './tracked.mjs'; // fp2
 
 export const toPosix = (p) => p.replace(/\\/g, '/');
 export const rel = (from, to) => toPosix(path.relative(from, to)) || '.';
@@ -137,7 +138,10 @@ export const isMapDir = (d) => ['architecture.json', 'plan.json', 'graph.json', 
  * nothing in the project's tracked files changes. Returns a warning when git already tracks files
  * there (ignoring doesn't untrack them), else null.
  */
-export function keepOutOfGit(dir) {
+export function keepOutOfGit(dir, mode = gitModeOf(dir)) {
+  // fp2: a map whose architecture.json says "git": "authored" keeps its authored files in git (lib/tracked.mjs).
+  // `mode` is "authored" or null; a caller that leaves it out gets the mode of the map in `dir`.
+  if (mode === 'authored') return keepAuthored(dir, (args) => git(dir, args));
   const gi = path.join(dir, '.gitignore');
   const want = '# Floorplan keeps its map out of git: this ignores everything in this folder, this file included.\n*\n';
   fs.mkdirSync(dir, { recursive: true });
