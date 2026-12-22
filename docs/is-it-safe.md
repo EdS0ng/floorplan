@@ -28,6 +28,7 @@ Asking questions on the map runs Claude Code or Codex, which talk to Anthropic o
 | Program | When | Why |
 |---|---|---|
 | `git` | scan | Read-only: which files are tracked, the current branch and commit, what changed since the last map |
+| `git worktree` | `delta.mjs` | Checking out an earlier commit in the system's temp folder, to compare its map with today's, and removing that checkout at the end. No hooks run for it. Your own checkout and branches are left alone |
 | `where` (Windows) or `which` | starting the map's server | Finding the Claude Code or Codex CLI |
 | `claude` or `codex` | when you ask a question on the map | Answering it, read-only: `claude -p` limited to reading files and Floorplan's lookup script, or `codex exec --sandbox read-only` |
 | `node` | throughout | Running Floorplan's own scripts |
@@ -37,7 +38,7 @@ Each is started directly with its arguments, never as a command line for a shell
 
 ### What runs without asking
 
-In Claude Code, while the skill is in use, it pre-approves one kind of command: `node` running one of its own scripts, each named exactly (`scripts/build.mjs`, `describe.mjs`, `open.mjs`, `plan.mjs`, `recent.mjs`, `refresh.mjs`, `scan.mjs` and `status.mjs`). That list is fixed by the tests below. Anything else Claude does asks according to your permission settings, as usual. Codex asks according to your approval settings.
+In Claude Code, while the skill is in use, it pre-approves one kind of command: `node` running one of its own scripts, each named exactly (`scripts/build.mjs`, `describe.mjs`, `open.mjs`, `plan.mjs`, `recent.mjs`, `refresh.mjs`, `scan.mjs` and `status.mjs`). `delta.mjs` is not on that list, so running it asks first. That list is fixed by the tests below. Anything else Claude does asks according to your permission settings, as usual. Codex asks according to your approval settings.
 
 ### The workflow file
 

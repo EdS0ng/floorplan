@@ -173,6 +173,8 @@ function createGraphQuery(G) {
       project: G.project.name, summary: G.project.summary || '',
       ...(G.meta?.model ? { lanes: (G.meta.model.lanes || []).map((l) => ({ id: l.id, name: l.label, kind: l.kind })) } : {}), // fp2: the lanes, callers first
       systems: G.nodes.filter((n) => !n.parent).map((n) => ({ id: 'n:' + n.id, name: n.label, kind: n.kind, ...modelOf(n), description: n.summary || '', modules: (kidsOf.get(n.id) || []).map((k) => `n:${k} ${nodes.get(k).label}`) })), // fp2: modelOf
+      // fp2: what the code change at hand does to the map, when a delta was drawn on it
+      ...(G.delta ? { delta: { altitude: G.delta.altitude, why: G.delta.why, since: `${G.delta.base.ref} (${G.delta.base.commit.slice(0, 7)})`, ...(G.delta.warnings.length ? { warnings: G.delta.warnings } : {}) } } : {}),
       flows: (G.flows || []).map((f) => ({ title: f.title, steps: f.steps.map((s) => `${s.ref} ${s.note}`) })),
       counts: { files: G.files.length, endpoints: routes.length },
       ...(G.recent ? { recentWork: (G.recent.tasks || []).map((t, ti) => ({ title: t.title, request: t.request, summary: t.summary, changed: G.recent.items.filter((x) => x.task === ti).map((x) => `${x.id} ${x.note}`) })) } : {}),

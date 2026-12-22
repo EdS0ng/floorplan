@@ -1,7 +1,7 @@
 // Shared helpers: paths, globs, file classification, git, and codebase discovery.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process'; // fp2: spawn
 import { gitModeOf, keepAuthored } from './tracked.mjs'; // fp2
 
 export const toPosix = (p) => p.replace(/\\/g, '/');
@@ -479,7 +479,7 @@ export function readJsonLoose(file) {
 }
 
 // flags that never take a value, so `--json <root>` still reads <root> as the codebase root
-const SWITCHES = new Set(['json', 'unattended']);
+const SWITCHES = new Set(['json', 'unattended', 'graph-only', 'no-build']); // fp2: graph-only (build.mjs), no-build (delta.mjs)
 
 export function parseArgs(argv, defaults = {}) {
   const out = { _: [], ...defaults };
@@ -494,6 +494,31 @@ export function parseArgs(argv, defaults = {}) {
     } else out._.push(a);
   }
   return out;
+}
+
+// ---------- running the skill's own scripts ----------
+
+/**
+ * fp2: starts one of the skill's scripts in Node without waiting for it, so the caller can still answer a signal
+ * and stop it. Returns { child, done }: `done` resolves (it never rejects) to { ok, code, out, err, result },
+ * where `result` is its output read as JSON, or null.
+ */
+export function startScript(file, args) {
+  const child = spawn(process.execPath, [file, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const said = { out: [], err: [] };
+  child.stdout.on('data', (d) => said.out.push(d));
+  child.stderr.on('data', (d) => said.err.push(d));
+  const done = new Promise((resolve) => {
+    const end = (code, error) => {
+      const out = Buffer.concat(said.out).toString('utf8'), err = error ? String(error.message) : Buffer.concat(said.err).toString('utf8');
+      let result = null;
+      try { result = JSON.parse(out); } catch {}
+      resolve({ ok: code === 0, code, out, err, result });
+    };
+    child.on('error', (e) => end(null, e));
+    child.on('close', (code) => end(code));
+  });
+  return { child, done };
 }
 
 // ---------- running without an agent session ----------

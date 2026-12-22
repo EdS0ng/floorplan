@@ -69,7 +69,7 @@ function exportMap(include, extraFlows = []) {
     tour: on.includes('flows') ? g.tour : [],
     files: on.includes('notes') ? g.files : g.files.map(({ note, ...f }) => f),
   };
-  if (!on.includes('recent')) delete out.recent;
+  if (!on.includes('recent')) { delete out.recent; delete out.delta; } // fp2: the delta is recent work too
   if (!on.includes('health')) delete out.health;
   // dismissals made since the last build travel with the copy (the page applies them; no reasons, which are notes to self)
   else if (out.health) { const list = readDismissed().map(({ reason, ...d }) => d); if (list.length) out.health = { ...out.health, dismissed: list }; else delete out.health.dismissed; }

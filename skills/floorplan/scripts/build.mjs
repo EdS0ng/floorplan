@@ -21,6 +21,7 @@ import { writeClaudeMd } from './lib/claudemd.mjs';
 import { detectAgent } from './lib/agent.mjs';
 import { prepareModel, checkModel, nodeFields, metaModel } from './lib/model.mjs'; // fp2
 import { attachTests, splitTestLinks } from './lib/tests.mjs'; // fp2
+import { foldDelta, withDeltaTask, writeGraphOnly } from './lib/delta.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, '..');
@@ -370,9 +371,12 @@ if (arch.tour !== undefined) {
 // (floorplan/recent-work.json, rewritten on every make/update). Stale refs are warnings, never errors.
 let outRecent = null;
 const recentFile = path.join(outDir, 'recent-work.json');
-if (fs.existsSync(recentFile)) {
+// fp2: a fresh delta (scripts/delta.mjs) goes into graph.delta, and in here as one more task after the user's own
+const fold = args['graph-only'] ? { report: [] } : foldDelta({ root, dir: outDir, scan, archFile, labelOf: (id) => byId.get(id)?.label });
+if (fs.existsSync(recentFile) || fold.task) { // fp2: fold
   let rw = null;
-  try { rw = readJsonFile(recentFile); } catch (e) { warn(`recent-work.json is not valid JSON: ${e.message}`); }
+  if (fs.existsSync(recentFile)) try { rw = readJsonFile(recentFile); } catch (e) { warn(`recent-work.json is not valid JSON: ${e.message}`); } // fp2: if
+  rw = withDeltaTask(rw, fold); // fp2
   const routeIdx = new Map(routesIn.map((r, i) => [routeKey(r), i]));
   const resolveRecent = (ref) => {
     if (!isStr(ref)) return null;
@@ -392,7 +396,7 @@ if (fs.existsSync(recentFile)) {
       scrubFields(t, ['title', 'request', 'summary', 'status'], 'recent-work.json', `tasks[${ti}]`);
       if (Array.isArray(t?.items)) t.items.forEach((it, ii) => scrubFields(it, ['note'], 'recent-work.json', `tasks[${ti}].items[${ii}]`));
       if (!isStr(t?.title)) return warn(`recent-work.json tasks[${ti}] needs a title`);
-      tasks.push({ title: t.title, request: isStr(t.request) ? t.request : '', summary: isStr(t.summary) ? t.summary : '', ...(isStr(t.status) ? { status: t.status } : {}) });
+      tasks.push({ title: t.title, request: isStr(t.request) ? t.request : '', summary: isStr(t.summary) ? t.summary : '', ...(isStr(t.status) ? { status: t.status } : {}), ...(t.generated === 'delta' ? { generated: 'delta' } : {}) }); // fp2: generated
       for (const it of Array.isArray(t.items) ? t.items : []) {
         const id = resolveRecent(it?.ref);
         if (!id) { missing.push(it?.ref); continue; }
@@ -532,6 +536,7 @@ for (const l of links.values()) byKind[l.k] = (byKind[l.k] || 0) + 1;
 if (leftOut.line) report.push(leftOut.line);
 report.push(`LINKS  ${[...links.values()].length} (${Object.entries(byKind).map(([k, v]) => `${k} ${v}`).join(', ')})`);
 report.push(...tests.report(links.values())); // fp2: the TESTS line, and each test file that was placed by a guess
+report.push(...fold.report); // fp2: the DELTA lines, only when there is a delta.json
 const describedFiles = included.filter((f) => fileDesc.get(f.path)?.d || f.desc).length;
 const describedRoutes = routesIn.filter((r) => routeDesc.get(routeKey(r))?.d || r.desc).length;
 const noSummary = nodes.filter((n) => n?.id && !isStr(n.summary)).map((n) => n.id);
@@ -623,7 +628,15 @@ const graph = {
   flows: outFlows,
   tour: outTour,
   ...(outRecent?.items.length ? { recent: outRecent } : {}),
+  ...(fold.delta ? { delta: fold.delta } : {}), // fp2
 };
+// fp2: --graph-only writes graph.json and nothing else, for a graph that is only compared with another (delta.mjs)
+if (args['graph-only']) {
+  const wrote = [relPath(writeGraphOnly(graph, outDir, tests.on))];
+  report.push('', '✓ wrote graph.json only (--graph-only)');
+  if (args.json) await printJson(result({ wrote, report: report.join('\n') }), 0);
+  console.log(report.join('\n')); process.exit(0);
+}
 // extension hooks, computed from the finished graph plus the raw scan
 // a blueprint has no code to check, so its Health is a design review of the plan (computed after screens)
 if (!scan.blueprint) try { graph.health = buildHealth({ graph, scan, arch, root }); } catch (e) { warn(`health check failed: ${e.message}`); graph.health = { issues: [] }; }
