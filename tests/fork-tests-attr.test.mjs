@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { SKILL, lib, makeProject, scanAndBuild, run, readJson, readGraph, cleanup } from './helpers.mjs';
 
-const { TEST_PATTERNS, PLACED, testPredicate, readTests, testHomes, placeTests, countTests, splitTestLinks, attachTests } = await lib('tests.mjs');
+const { TEST_PATTERNS, PLACED, testPredicate, readTests, testHomes, placeTests, countTests, splitTestLinks, attachTests, testLines } = await lib('tests.mjs');
 const { compileGlob, globProblem } = await lib('common.mjs');
 const { deriveLevels } = await lib('model.mjs');
 
@@ -42,14 +42,30 @@ test('"tests.patterns" adds names to the built-in ones', () => {
 
 test('the "tests" key: an object with a list of patterns, and only on a map with lanes', () => {
   const on = { on: true }, off = { on: false };
-  assert.deepEqual(readTests({ nodes: [] }, off), { patterns: [], errors: [] });
-  assert.deepEqual(readTests({ tests: { patterns: ['samples/**'] } }, on), { patterns: ['samples/**'], errors: [] });
-  assert.deepEqual(readTests({ tests: {} }, on), { patterns: [], errors: [] });
+  assert.deepEqual(readTests({ nodes: [] }, off), { patterns: [], exclude: [], errors: [] });
+  assert.deepEqual(readTests({ tests: { patterns: ['samples/**'] } }, on), { patterns: ['samples/**'], exclude: [], errors: [] });
+  assert.deepEqual(readTests({ tests: {} }, on), { patterns: [], exclude: [], errors: [] });
   assert.deepEqual(readTests({ tests: { patterns: ['samples/**'] } }, off).errors, ['architecture.json has "tests", but declares no "lanes". Add "lanes" at the top level to use tests, or take it out.']);
   for (const bad of [null, [], 'samples/**', 3]) assert.deepEqual(readTests({ tests: bad }, on).errors, ['tests must be an object like { "patterns": ["**/*.test-data.ts"] }']);
-  assert.deepEqual(readTests({ tests: { patterns: 'samples/**' } }, on), { patterns: [], errors: ['tests.patterns must be an array of strings'] });
+  assert.deepEqual(readTests({ tests: { patterns: 'samples/**' } }, on), { patterns: [], exclude: [], errors: ['tests.patterns must be an array of strings'] });
   assert.deepEqual(readTests({ tests: { patterns: ['samples/**', 7] } }, on).errors, ['tests.patterns must be an array of strings']);
-  assert.deepEqual(readTests({ tests: { pattern: ['samples/**'] } }, on).errors, ['tests.pattern is not something tests can hold: its only key is "patterns"']);
+  assert.deepEqual(readTests({ tests: { exclude: ['app/tests/**'] } }, on), { patterns: [], exclude: ['app/tests/**'], errors: [] });
+  assert.deepEqual(readTests({ tests: { exclude: [7] } }, on), { patterns: [], exclude: [], errors: ['tests.exclude must be an array of strings'] });
+  assert.deepEqual(readTests({ tests: { pattern: ['samples/**'] } }, on).errors, ['tests.pattern is not something tests can hold: its keys are "patterns" and "exclude"']);
+});
+
+// product code in folders with a test-like name: an exam app
+const EXAMS = {
+  'src/app/tests/page.tsx': 'exams.pages', 'src/app/home.tsx': 'exams.pages', 'api/tests/routes.ts': 'exams.api', 'api/main.ts': 'exams.api',
+  'src/LabTests/order.ts': 'exams.labs', 'src/LabTests/order.test.ts': 'exams.labs', 'packages/spec/src/parser.ts': 'exams.spec',
+};
+test('"tests.exclude" brings product code back that a built-in pattern took for a test', () => {
+  const taken = Object.keys(EXAMS).filter(testPredicate());
+  assert.deepEqual(taken, ['src/app/tests/page.tsx', 'api/tests/routes.ts', 'src/LabTests/order.ts', 'src/LabTests/order.test.ts', 'packages/spec/src/parser.ts']);
+  const exclude = ['src/app/tests/**', 'api/tests/**', 'src/LabTests/order.ts', 'packages/spec/**'].map(compileGlob);
+  assert.deepEqual(Object.keys(EXAMS).filter(testPredicate([], exclude)), ['src/LabTests/order.test.ts']);
+  // it goes before "tests.patterns" too
+  assert.equal(testPredicate(['api/**'].map(compileGlob), exclude)('api/tests/routes.ts'), false);
 });
 
 // ---------- which module a test belongs to ----------
@@ -110,6 +126,23 @@ test('a test on no node, or on a node with smaller parts, goes to the module tha
   assert.equal(r['tests/helpers.js'].placed, 'directory', 'a helper that imports none of our code goes by its folder');
 });
 
+test('a test beside the file it is named after goes to the module of that file, whatever it imports', () => {
+  const nodes = ['pay', 'db', 'other'].map((id) => ({ id, label: id, kind: 'service' }));
+  const code = { 'pay/pay.ts': 'pay', 'pay/form.tsx': 'pay', 'pay/pay.py': 'pay', 'pay/pay.go': 'pay', 'pay/pay.rb': 'pay', 'db/a.ts': 'db', 'db/b.ts': 'db', 'db/pay.ts': 'db' };
+  const at = (p, more = {}) => place({ ...code, ...more, [p]: 'unassigned' }, ['pay/pay.ts', 'db/a.ts', 'db/b.ts'].map((to) => [p, to]), nodes)[p];
+  assert.deepEqual(at('pay/pay.test.ts'), { node: 'pay', placed: 'sibling', from: 'unassigned', subject: 'pay/pay.ts' });
+  for (const [p, subject] of [
+    ['pay/form.spec.tsx', 'pay/form.tsx'], ['pay/form.test.ts', 'pay/form.tsx'], ['pay/test_pay.py', 'pay/pay.py'], ['pay/pay_test.py', 'pay/pay.py'],
+    ['pay/pay_test.go', 'pay/pay.go'], ['pay/pay_spec.rb', 'pay/pay.rb'], ['pay/__tests__/pay.test.ts', 'pay/pay.ts'], ['pay/__tests__/pay.ts', 'pay/pay.ts'],
+  ]) assert.deepEqual([at(p).placed, at(p).subject], ['sibling', subject], p);
+  // no file of that name beside it, one in another language, one a folder up from an ordinary folder: the imports decide
+  for (const p of ['pay/till.test.ts', 'pay/pay.test.php', 'pay/tests/pay.test.ts']) assert.deepEqual([at(p).node, at(p).placed], ['db', 'imports'], p);
+  // the same extension goes first, a glob still wins, and a subject no module owns says nothing
+  assert.equal(at('pay/form.test.ts', { 'pay/form.ts': 'other' }).node, 'other');
+  assert.equal(place({ ...code, 'pay/pay.test.ts': 'db' }, [], nodes)['pay/pay.test.ts'].placed, 'glob');
+  assert.equal(at('pay/till.test.ts', { 'pay/till.ts': 'unassigned' }).placed, 'imports');
+});
+
 test('imports that tie: the nearer module wins, then the one declared first', () => {
   const owners = {
     'server/orders/routes.js': 'shop.orders.api', 'server/catalog/items.js': 'shop.catalog', 'web/orders/list.js': 'shop.orders.pages',
@@ -144,7 +177,7 @@ test('a test that no rule can place stays where the globs left it, and says so',
     'tests/smoke.test.js': { node: 'unassigned', placed: 'none', from: 'unassigned' },
     'checks/shelves.test.js': { node: 'shop', placed: 'none', from: 'shop' },
   });
-  assert.deepEqual(PLACED, ['glob', 'imports', 'directory', 'none']);
+  assert.deepEqual(PLACED, ['glob', 'sibling', 'imports', 'directory', 'none']);
 });
 
 // ---------- counts and links ----------
@@ -234,7 +267,7 @@ test('on a map with lanes: the owner of each test file, its fields, the TESTS li
     '  tests/smoke.test.js → shop.orders.api  (by directory: the nearest code is in the top folder)',
   ]);
   assert.deepEqual(tests.result(links), {
-    files: 4, placed: 4, by: { glob: 1, imports: 2, directory: 1, none: 0 }, links: 2,
+    files: 4, placed: 4, by: { glob: 1, sibling: 0, imports: 2, directory: 1, none: 0 }, links: 2, folders: [],
     placements: [
       { file: 'samples/orders.js', node: 'shop.catalog', placed: 'imports', from: 'unassigned', files: 1, of: 1 },
       { file: 'tests/checkout.test.js', node: 'shop.orders.api', placed: 'imports', from: 'unassigned', files: 2, of: 3 },
@@ -242,6 +275,32 @@ test('on a map with lanes: the owner of each test file, its fields, the TESTS li
     ],
   });
   assert.deepEqual(attach({ 'server/orders/routes.js': 'shop.orders.api' }).tests.report([]), ['TESTS  0 test files']);
+});
+
+test('a sibling is counted in the TESTS line and not listed; folders that may hold product code are named', () => {
+  const { tests } = attach({ 'server/orders/routes.js': 'shop.orders.api', 'server/orders/routes.test.js': 'unassigned', 'server/orders/__tests__/helper.js': 'unassigned' });
+  assert.deepEqual(tests.report([]), [
+    'TESTS  2 of 2 test files placed (1 by sibling, 1 by directory) · 0 links kept off the map',
+    '  server/orders/__tests__/helper.js → shop.orders.api  (by directory: the nearest code is in server/orders/)',
+  ]);
+  assert.equal(tests.result([]).by.sibling, 1);
+  assert.deepEqual(tests.fileFields('server/orders/routes.test.js'), { t: 1, placed: 'sibling' });
+
+  const nodes = [...new Set(Object.values(EXAMS))].map((id) => ({ id, label: id, kind: 'service' }));
+  const exams = (arch) => attach(EXAMS, [['api/main.ts', 'api/tests/routes.ts'], ['src/LabTests/order.test.ts', 'src/LabTests/order.ts']], { nodes, arch }).tests;
+  const taken = exams({});
+  assert.equal(taken.report([])[1], '  tests by folder name only: api/tests/ (1 file, used by code), src/app/tests/ (1 file), src/LabTests/ (1 file), packages/spec/ (1 file). Is any of it product code? List it in "tests.exclude".');
+  assert.deepEqual(taken.result([]).folders[0], { folder: 'api/tests', files: 1, used: true });
+  assert.match(taken.warnings.join('\n'), /node "exams\.spec" holds only test files \(1\)\..* If it is product code in a folder with a test-like name, list it in "tests\.exclude"\./);
+  const fixed = exams({ tests: { exclude: ['src/app/tests/**', 'api/tests/**', 'src/LabTests/order.ts', 'packages/spec/**'] } });
+  assert.deepEqual([fixed.warnings, fixed.report([])], [[], ['TESTS  1 of 1 test file placed (1 by glob) · 0 links kept off the map']]);
+  // "tests.patterns" is the author's word, so nothing is asked about it
+  assert.deepEqual(exams({ tests: { patterns: ['src/**', 'api/**', 'packages/**'] } }).result([]).folders, []);
+});
+
+test('testLines finds the TESTS lines of a report, and only those', () => {
+  assert.deepEqual(testLines('LINKS  1\nTESTS  2 of 2\n  a → b\n  … and 5 more\nDESCRIPTIONS  x\n  y'), ['TESTS  2 of 2', '  a → b', '  … and 5 more']);
+  assert.deepEqual([testLines('LINKS  1'), testLines('TESTS  0 test files')], [[], ['TESTS  0 test files']]);
 });
 
 test('a test that cannot be placed is a warning that names it, and a line in the report', () => {
@@ -265,15 +324,15 @@ test('a part whose globs claim only tests is a warning: on a map with lanes it w
   assert.deepEqual(attach({ 'server/orders/refunds/back.js': 'shop.orders.api.refunds', 'server/orders/__tests__/all.test.js': 'shop.orders.api' }, [], { nodes: nested }).tests.warnings, []);
 });
 
-test('the report spells out 40 placements at most, and says where the rest are', () => {
+test('the report spells out 200 placements at most, and says where the rest are', () => {
   const owners = { 'server/orders/routes.js': 'shop.orders.api' };
-  for (let i = 0; i < 45; i++) owners[`tests/t${String(i).padStart(2, '0')}.test.js`] = 'unassigned';
+  for (let i = 0; i < 205; i++) owners[`tests/t${String(i).padStart(3, '0')}.test.js`] = 'unassigned';
   const { tests } = attach(owners);
   const lines = tests.report([]);
-  assert.equal(lines.length, 42);
-  assert.equal(lines[0], 'TESTS  45 of 45 test files placed (45 by directory) · 0 links kept off the map');
-  assert.equal(lines[41], '  … and 5 more: "placed" on each test file in graph.json says how it got its module');
-  assert.equal(tests.result([]).placements.length, 45, 'the --json result has all of them');
+  assert.equal(lines.length, 202);
+  assert.equal(lines[0], 'TESTS  205 of 205 test files placed (205 by directory) · 0 links kept off the map');
+  assert.equal(lines[201], '  … and 5 more: "tests.placements" in the output of build.mjs --check --json lists them all');
+  assert.equal(tests.result([]).placements.length, 205, 'the --json result has all of them');
 });
 
 // ---------- end to end ----------
@@ -334,6 +393,7 @@ const TEST_FILES = {
   'tests/helpers.js': ['shop.orders.api', 'directory'],
   'tests/smoke.test.js': ['shop.orders.api', 'directory'],
 };
+const writeArch = (root, arch) => fs.writeFileSync(path.join(root, 'floorplan', 'architecture.json'), JSON.stringify(arch));
 const query = (root, ...args) => JSON.parse(execFileSync(process.execPath, [path.join(root, 'floorplan', 'query.mjs'), ...args], { encoding: 'utf8' }));
 const linkText = (l) => `${l.a} > ${l.b} ${l.k}`;
 /** build.mjs on a project that should fail: what it printed, and its JSON result. */
@@ -436,21 +496,22 @@ test('a map with lanes: every node counts its tests apart from its files, all th
 test('a map with lanes: the build report has a TESTS line, and a line for each test that was placed by a guess', () => {
   const lines = output.split('\n');
   const at = lines.findIndex((l) => l.startsWith('TESTS'));
-  assert.deepEqual(lines.slice(at, at + 6), [
+  assert.deepEqual(lines.slice(at, at + 7), [
     'TESTS  8 of 8 test files placed (3 by glob, 3 by imports, 2 by directory) · 11 links kept off the map',
+    '  tests by folder name only: tests/ (1 file). Is any of it product code? List it in "tests.exclude".',
     '  checks/shelves.test.js → shop.catalog  (by imports: 1 of the 1 file it imports)',
     '  samples/orders.js → shop.kit.money  (by imports: 1 of the 1 file it imports)',
     '  tests/checkout.test.js → shop.orders.api  (by imports: 2 of the 3 files it imports)',
     '  tests/helpers.js → shop.orders.api  (by directory: the nearest code is in the top folder)',
     '  tests/smoke.test.js → shop.orders.api  (by directory: the nearest code is in the top folder)',
   ]);
-  assert.match(lines[at + 6], /^DESCRIPTIONS/);
+  assert.match(lines[at + 7], /^DESCRIPTIONS/);
   assert.match(lines[at - 1], /^LINKS/);
   // --check prints it too, and --json carries the same facts as data
   assert.match(run('build.mjs', shop, '--check'), /^TESTS  8 of 8 test files placed/m);
   const result = JSON.parse(run('build.mjs', shop, '--no-claude-md', '--json'));
   assert.deepEqual({ ...result.tests, placements: result.tests.placements.map((p) => [p.file, p.node, p.placed, p.from]) }, {
-    files: 8, placed: 8, by: { glob: 3, imports: 3, directory: 2, none: 0 }, links: 11,
+    files: 8, placed: 8, by: { glob: 3, sibling: 0, imports: 3, directory: 2, none: 0 }, links: 11, folders: [{ folder: 'tests', files: 1, used: false }],
     placements: [
       ['checks/shelves.test.js', 'shop.catalog', 'imports', 'shop'],
       ['samples/orders.js', 'shop.kit.money', 'imports', 'unassigned'],
@@ -460,8 +521,9 @@ test('a map with lanes: the build report has a TESTS line, and a line for each t
     ],
   });
   assert.match(result.report, /^TESTS  8 of 8/m);
-  // refresh.mjs passes the TESTS line on
-  assert.match(run('refresh.mjs', shop, '--no-claude-md'), /^TESTS  8 of 8 test files placed/m);
+  // refresh.mjs passes every one of them on
+  const refreshed = run('refresh.mjs', shop, '--no-claude-md').split('\n'), from = refreshed.findIndex((l) => l.startsWith('TESTS'));
+  assert.deepEqual(refreshed.slice(from, from + 7), lines.slice(at, at + 7));
 });
 
 test('a map with lanes: query.mjs show returns the tests of a node, apart from its files', () => {
@@ -631,6 +693,33 @@ test('"tests" on a map without lanes stops the build, and says what to add', () 
 });
 
 // ---------- mistakes and leftovers on a map with lanes ----------
+test('a map with lanes: "tests.exclude" puts product code back on the boards, with its links, and a bad glob in it is named', () => {
+  const arch = { ...CORNER_ARCH, tests: { ...CORNER_ARCH.tests, exclude: ['server/tests/**'] }, nodes: [...CORNER_NODES, { id: 'shop.quality', parent: 'shop', label: 'Food checks', lane: 'server', summary: 'Checks the food.', paths: ['server/tests/**'] }] };
+  const files = { ...CORNER_SHOP, 'server/tests/food.js': `import { items } from '../catalog/items.js';\nexport const checkFood = () => items();\n` };
+  const root = makeProject(files, { arch });
+  try {
+    scanAndBuild(root);
+    const g = readGraph(root);
+    assert.ok(!('t' in g.files.find((f) => f.p === 'server/tests/food.js')));
+    assert.ok(g.links.some((l) => linkText(l) === 'f:server/tests/food.js > f:server/catalog/items.js import'));
+    writeArch(root, { ...arch, tests: { exclude: ['server/['] } });
+    assert.match(failedBuild(root).result.errors[0], /^tests\.exclude\[0\] "server\/\[" is not a valid pattern/);
+  } finally { cleanup(root); }
+});
+
+test('refresh.mjs passes on every placement, also when there are more than 40', () => {
+  const files = { ...CORNER_SHOP };
+  for (let i = 0; i < 60; i++) files[`checks/more/c${i}.test.js`] = `console.assert(${i} >= 0);\n`;
+  const root = makeProject(files, { arch: CORNER_ARCH });
+  try {
+    const built = testLines(scanAndBuild(root));
+    assert.equal(built.filter((l) => /→/.test(l)).length, 65);
+    const out = run('refresh.mjs', root, '--no-claude-md');
+    assert.deepEqual(testLines(out), built);
+    assert.match(out, /^DESCRIPTIONS/m);
+  } finally { cleanup(root); }
+});
+
 test('a map with lanes: a "tests" key that is wrong stops the build, each mistake named where it is', () => {
   const root = makeProject(CORNER_SHOP, { arch: { ...CORNER_ARCH, tests: { patterns: ['samples/[', '**/*.stories.js'], pattern: [] } } });
   try {
@@ -638,7 +727,7 @@ test('a map with lanes: a "tests" key that is wrong stops the build, each mistak
     const { printed, result } = failedBuild(root);
     assert.deepEqual(result.errors, [
       'tests.patterns[0] "samples/[" is not a valid pattern: it has a "[" with no "]" to close it',
-      'tests.pattern is not something tests can hold: its only key is "patterns"',
+      'tests.pattern is not something tests can hold: its keys are "patterns" and "exclude"',
     ]);
     for (const e of result.errors) assert.ok(printed.includes(`  - ${e}`), e);
   } finally { cleanup(root); }
@@ -663,7 +752,7 @@ test('a map with lanes: a test that no rule can place stays where it was, flagge
   try {
     const out = scanAndBuild(root);
     assert.match(out, /  - 6 test files could not be placed: no module owns any code yet, so there is nothing to place them by\. They stay where the globs left them: checks\/shelves\.test\.js, /);
-    assert.match(out, /^TESTS  0 of 6 test files placed · 10 links kept off the map\n  checks\/shelves\.test\.js  \(not placed: it stays unassigned\)$/m);
+    assert.match(out, /^TESTS  0 of 6 test files placed · 10 links kept off the map\n  tests by folder name only: tests\/ \(1 file\)[^\n]*\n  checks\/shelves\.test\.js  \(not placed: it stays unassigned\)$/m);
     const g = readGraph(root);
     assert.deepEqual(g.files.filter((f) => f.t).map((f) => [f.n, f.placed]), Array(6).fill(['unassigned', 'none']));
     const unassigned = g.nodes.find((n) => n.id === 'unassigned');

@@ -52,7 +52,7 @@ function indexGraph(graph) {
     if (isExternal(id)) return level === 'domain' ? null : id;
     if (level === 'module') return id;
     let n = byId.get(id);
-    while (n && levels.get(n.id) !== level) n = byId.get(n.parent);
+    for (const seen = new Set(); n && levels.get(n.id) !== level; n = byId.get(n.parent)) { if (seen.has(n.id)) return null; seen.add(n.id); }
     return n?.id ?? null;
   };
   const ownerOf = (ref) => (ref.startsWith('f:') ? files.get(ref.slice(2))?.n : ref.startsWith('n:') ? ref.slice(2) : null);
@@ -86,20 +86,68 @@ function linksAt(ix, level, isTest) {
 const exportedNames = (f) => new Set((f.s || []).map(([name, , , isDefault]) => (isDefault ? 'default' : name)));
 
 /**
+ * Files under this many bytes are not taken for moved: with so little in them, the same content says nothing about
+ * where a file came from. Every empty __init__.py is the same file, and so is every `export {};`, `pass` or
+ * `module.exports = {};`. A line of real code, with a name in it, is mostly longer than 32 bytes.
+ */
+export const MIN_PAIR_BYTES = 32;
+/** Whether a graph file is too small to pair. delta.mjs adds `bytes`; without it only an empty file is known to be. */
+const tooSmall = (f) => (typeof f.bytes === 'number' ? f.bytes < MIN_PAIR_BYTES : f.loc === 0);
+
+/**
  * Which file at the base is which file now, as a Map of path now to path at the base, for files whose path
  * changed: git's renames first, then a file that left and one that came with the same content (git does not
- * pair a file it does not track yet).
+ * pair a file it does not track yet). A pair with a file that is too small counts as one removed and one added,
+ * whoever paired it, unless `small` is true.
  */
-function renamesOf(base, head, changes) {
+function renamesOf(base, head, changes, small = false) {
   const out = new Map();
   const gone = new Set([...base.files.keys()].filter((p) => !head.files.has(p)));
   const came = new Set([...head.files.keys()].filter((p) => !base.files.has(p)));
   const pair = (from, to) => { out.set(to, from); gone.delete(from); came.delete(to); };
-  for (const r of changes?.renamed || []) if (gone.has(r.from) && came.has(r.to)) pair(r.from, r.to);
+  const fits = (from, to) => small || !(tooSmall(base.files.get(from)) || tooSmall(head.files.get(to)));
+  for (const r of changes?.renamed || []) if (gone.has(r.from) && came.has(r.to) && fits(r.from, r.to)) pair(r.from, r.to);
   const byHash = (ix, paths) => { const m = new Map(); for (const p of paths) { const h = ix.files.get(p).h; if (h) m.set(h, [...(m.get(h) || []), p]); } return m; };
   const left = byHash(base, gone), arrived = byHash(head, came);
-  for (const [h, from] of left) if (from.length === 1 && arrived.get(h)?.length === 1) pair(from[0], arrived.get(h)[0]);
+  for (const [h, from] of left) if (from.length === 1 && arrived.get(h)?.length === 1 && fits(from[0], arrived.get(h)[0])) pair(from[0], arrived.get(h)[0]);
   return out;
+}
+
+/**
+ * The base's graph when it was mapped with today's architecture.json, with what today's globs can't know filled in:
+ *   - a file they left unassigned that has another path now counts as in the part that owns it now. Small files too:
+ *     here a wrong pair costs nothing, and a missed one (a one-line index file) loses the links through it.
+ *   - a test placed by a guess was placed on that half-known map, so it goes where it is now
+ *   - a part that owns code now and owned none at the base is taken out, so it shows as added
+ * Returns { graph, uncovered, renamed, parts }: how many files the globs left unassigned, how many of those were
+ * filled in, and the ids of the parts that were taken out. Changes neither graph.
+ */
+export function inferBase(baseGraph, headGraph, changes) {
+  const base = indexGraph(baseGraph), head = indexGraph(headGraph);
+  const nowAt = new Map([...renamesOf(base, head, changes, true)].map(([to, from]) => [from, to]));
+  let uncovered = 0, renamed = 0;
+  const files = baseGraph.files.map((f) => {
+    const n = head.files.get(nowAt.get(f.p) ?? f.p)?.n;
+    const there = n && n !== UNASSIGNED && base.byId.has(n);
+    if (f.t && f.placed !== 'glob') return there ? { ...f, n } : f;
+    if (f.n !== UNASSIGNED) return f;
+    uncovered++;
+    if (!there) return f;
+    renamed++;
+    return { ...f, n };
+  });
+  /** The parts that own code, themselves or in a part inside them. */
+  const owning = (ix, list) => {
+    const out = new Set();
+    for (const f of list) if (!f.t) for (let id = f.n; ix.byId.has(id) && !out.has(id); id = ix.byId.get(id).parent) out.add(id);
+    return out;
+  };
+  const then = owning(base, files), now = owning(head, headGraph.files);
+  const parts = new Set([...now].filter((id) => base.byId.has(id) && !then.has(id)));
+  // a part with no code at either side may sit inside one that goes, and goes along
+  for (let size = -1; size !== parts.size;) { size = parts.size; for (const n of base.byId.values()) if (parts.has(n.parent) && n.kind !== 'external') parts.add(n.id); }
+  const kept = files.map((f) => (parts.has(f.n) ? { ...f, n: UNASSIGNED } : f)); // only a test can be left on one
+  return { graph: { ...baseGraph, nodes: baseGraph.nodes.filter((n) => !parts.has(n.id)), files: kept }, uncovered, renamed, parts };
 }
 
 const emptyFiles = () => ({ added: [], removed: [], edited: [], moved: [], renamed: [] });
@@ -110,9 +158,10 @@ const NODE_FIELDS = ['parent', 'level', 'role', 'lane', 'kind'];
  *   { altitude, why, warnings, lanes, nodes, links, files, tests, interfaces, touched }
  * `base` and `head` are graph.json objects. `changes` is what changedFiles returned; without it a file counts as
  * edited when its content hash differs, and nothing is known about files that are not on the map.
+ * `inferred` holds the ids of parts that are only taken to be new (inferBase): they are marked, and `why` says so.
  * Works on any two graphs, so a graph with a plan's changes applied compares the same way.
  */
-export function compareMaps(baseGraph, headGraph, { changes = null } = {}) {
+export function compareMaps(baseGraph, headGraph, { changes = null, inferred = new Set() } = {}) {
   const base = indexGraph(baseGraph), head = indexGraph(headGraph);
   const warnings = [];
   const isTest = (p) => !!(base.files.get(p)?.t || head.files.get(p)?.t);
@@ -132,7 +181,7 @@ export function compareMaps(baseGraph, headGraph, { changes = null } = {}) {
     const fields = Object.fromEntries(compared.filter((k) => was[k] !== now[k]).map((k) => [k, { from: was[k], to: now[k] }]));
     if (Object.keys(fields).length) changed.push({ id, label: label(id), level: now.level, fields });
   }
-  const nodes = { added: nodeSet.added.map((id) => nodeInfo(head, id)), removed: nodeSet.removed.map((id) => nodeInfo(base, id)), changed };
+  const nodes = { added: nodeSet.added.map((id) => ({ ...nodeInfo(head, id), ...(inferred.has(id) ? { inferred: true } : {}) })), removed: nodeSet.removed.map((id) => nodeInfo(base, id)), changed };
 
   // links
   const links = {};
@@ -232,6 +281,8 @@ export function compareMaps(baseGraph, headGraph, { changes = null } = {}) {
   };
   let altitude, why;
   for (altitude of ALTITUDES) if ((why = rows[altitude]()).length) break;
+  const guessed = nodes.added.filter((n) => n.inferred).map((n) => n.label);
+  if (guessed.length) why = [...why, `Inferred, because the base has no committed map: ${some(guessed)} ${guessed.length === 1 ? 'is' : 'are'} new, with code now and none at the base`];
   return { altitude, why, warnings, lanes, nodes, links, files, tests, interfaces, touched };
 }
 
@@ -257,7 +308,7 @@ export function deltaTask(delta, labelOf) {
     items.set(ref, it);
   };
   const name = (id) => (id === UNASSIGNED ? 'Unassigned' : labelOf(id) ?? delta.nodes.removed.find((n) => n.id === id)?.label ?? id);
-  for (const n of delta.nodes.added) add(`n:${n.id}`, 'new', `New ${n.level || n.kind}`);
+  for (const n of delta.nodes.added) add(`n:${n.id}`, 'new', `New ${n.level || n.kind}${n.inferred ? ' (inferred)' : ''}`);
   for (const n of delta.nodes.changed) add(`n:${n.id}`, 'changed', `Changed ${Object.entries(n.fields).map(([k, v]) => `${k}: ${v.from ?? 'none'} → ${v.to ?? 'none'}`).join(', ')}`);
   for (const n of delta.nodes.removed) if (n.parent) add(`n:${n.parent}`, 'changed', `Removed part: ${n.label}`);
   for (const l of delta.links.module.added) add(`n:${l.from}`, 'changed', `Now uses ${name(l.to)} (${l.kind})`);

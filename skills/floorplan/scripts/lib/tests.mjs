@@ -5,13 +5,14 @@
 // and their imports no longer cross every board. A map without "lanes" is built as before: nothing here
 // applies to it, except that "tests" in its architecture.json is told to declare lanes first.
 //
+// testLines(report)      — the TESTS lines of a build report, for refresh.mjs to pass on.
 // attachTests(opts)      — build.mjs calls it once every file has its owner. It reads "tests", finds the test
 //                          files and gives each one a module, then answers the rest of the build's questions.
 // splitTestLinks(graph)  — build.mjs calls it after Health and Screens have read the links: the ones with a
 //                          test file at an end move from graph.links to graph.testLinks.
 //
 // What graph.json carries on a map with lanes:
-//   files[]:  t: 1 on a test file, and placed: "glob" | "imports" | "directory" | "none" (how it got its module)
+//   files[]:  t: 1 on a test file, and placed: one of PLACED (how it got its module)
 //   nodes[]:  stats.tests and stats.testLoc, and stats.files, stats.loc and stats.langs without the test files
 //   testLinks: the links with a test file at either end, in the shape of links[]
 //
@@ -33,12 +34,17 @@ export const TEST_PATTERNS = [
   '**/*_test.go',
   '**/*_{spec,test}.rb',
 ];
-const BUILT_IN = TEST_PATTERNS.map(compileGlob);
+/** The built-in patterns that go by a folder's name, and so may take product code for a test (a page at app/tests/). */
+const BY_FOLDER = TEST_PATTERNS.filter((g) => g.endsWith('/**')).map(compileGlob);
+const BY_NAME = TEST_PATTERNS.filter((g) => !g.endsWith('/**')).map(compileGlob);
+const BUILT_IN = [...BY_NAME, ...BY_FOLDER];
 
 /** How a test file got its module. "none": no rule could place it, so it stays where the globs left it. */
-export const PLACED = ['glob', 'imports', 'directory', 'none'];
-/** At most this many placements are spelled out in the report; all of them are in the --json result. */
-const REPORT_LINES = 40;
+export const PLACED = ['glob', 'sibling', 'imports', 'directory', 'none'];
+/** At most this many guessed placements are spelled out in the report; all of them are in the --json result. */
+const REPORT_LINES = 200;
+/** At most this many folders are named in the line about folder names; all of them are in the --json result. */
+const REPORT_FOLDERS = 8;
 
 const isStr = (v) => typeof v === 'string' && v.length > 0;
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -47,26 +53,53 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /**
  * Whether a path is a test file: a built-in pattern matches, or one of `extra` does. `extra` holds compiled
- * globs ({ test(path) }), which build.mjs makes from "tests.patterns" with its own matcher.
+ * globs ({ test(path) }), which build.mjs makes from "tests.patterns" with its own matcher. A file that one of
+ * `exclude` matches ("tests.exclude") is never a test, whatever else matches it.
  */
-export function testPredicate(extra = []) {
+export function testPredicate(extra = [], exclude = []) {
   const globs = [...BUILT_IN, ...extra];
-  return (p) => typeof p === 'string' && globs.some((g) => g.test(p));
+  return (p) => typeof p === 'string' && !exclude.some((g) => g.test(p)) && globs.some((g) => g.test(p));
 }
 
 /**
- * Checks the "tests" key of architecture.json: { patterns: string[] }. Returns { patterns, errors }.
- * The patterns themselves are checked where they are compiled (build.mjs names a pattern that is not valid).
+ * The folders whose name alone made files tests, as [{ folder, files, used }], for an author to check for product
+ * code: `files` counts the tests in it that neither their own name nor "tests.patterns" (`extra`) calls a test, and
+ * `used` is true when code that is not a test imports one of them. Those come first, then the larger ones.
+ * A __tests__ folder is left out: that name is never anything else.
+ */
+export function testFolders(tests, extra, edges) {
+  const folders = new Map();
+  for (const p of tests) {
+    if (BY_NAME.some((g) => g.test(p)) || extra.some((g) => g.test(p))) continue;
+    const parts = p.split('/').slice(0, -1);
+    const i = parts.findIndex((_, k) => BY_FOLDER.some((g) => g.test(`${parts.slice(0, k + 1).join('/')}/x`)));
+    if (i < 0 || parts[i] === '__tests__') continue;
+    const folder = parts.slice(0, i + 1).join('/');
+    folders.set(folder, [...(folders.get(folder) || []), p]);
+  }
+  const all = new Set(tests), used = new Set((Array.isArray(edges) ? edges : []).filter((e) => !all.has(e?.from)).map((e) => e?.to));
+  return [...folders].map(([folder, list]) => ({ folder, files: list.length, used: list.some((p) => used.has(p)) }))
+    .sort((a, b) => b.used - a.used || b.files - a.files);
+}
+
+/**
+ * Checks the "tests" key of architecture.json: { patterns: string[], exclude: string[] }, both optional. Returns
+ * { patterns, exclude, errors }. The globs are checked where they are compiled (build.mjs names one that is not valid).
  */
 export function readTests(arch, model) {
+  const none = { patterns: [], exclude: [] };
   const t = isObj(arch) ? arch.tests : undefined;
-  if (t === undefined) return { patterns: [], errors: [] };
-  if (!model?.on) return { patterns: [], errors: ['architecture.json has "tests", but declares no "lanes". Add "lanes" at the top level to use tests, or take it out.'] };
-  if (!isObj(t)) return { patterns: [], errors: ['tests must be an object like { "patterns": ["**/*.test-data.ts"] }'] };
-  const errors = Object.keys(t).filter((k) => k !== 'patterns').map((k) => `tests.${k} is not something tests can hold: its only key is "patterns"`);
-  const ok = Array.isArray(t.patterns) && t.patterns.every((p) => typeof p === 'string');
-  if (t.patterns !== undefined && !ok) errors.push('tests.patterns must be an array of strings');
-  return { patterns: ok ? t.patterns : [], errors };
+  if (t === undefined) return { ...none, errors: [] };
+  if (!model?.on) return { ...none, errors: ['architecture.json has "tests", but declares no "lanes". Add "lanes" at the top level to use tests, or take it out.'] };
+  if (!isObj(t)) return { ...none, errors: ['tests must be an object like { "patterns": ["**/*.test-data.ts"] }'] };
+  const errors = Object.keys(t).filter((k) => !Object.hasOwn(none, k)).map((k) => `tests.${k} is not something tests can hold: its keys are "patterns" and "exclude"`);
+  const read = (k) => {
+    if (t[k] === undefined) return [];
+    if (Array.isArray(t[k]) && t[k].every((p) => typeof p === 'string')) return t[k];
+    errors.push(`tests.${k} must be an array of strings`);
+    return [];
+  };
+  return { patterns: read('patterns'), exclude: read('exclude'), errors };
 }
 
 /**
@@ -82,9 +115,35 @@ export function testHomes(nodes, levels) {
 /** The folders above a path, nearest first, ending at the top (''): a/b/c.js gives a/b, a, ''. */
 const foldersAbove = (p) => { const parts = p.split('/').slice(0, -1); return [...parts.map((_, i) => parts.slice(0, parts.length - i).join('/')), '']; };
 
+/** A path as { dir, stem, ext }: a/pay.ts gives a, pay, ts. */
+const split = (p) => { const i = p.lastIndexOf('/'), name = p.slice(i + 1), dot = name.lastIndexOf('.'); return dot > 0 ? { dir: i < 0 ? '' : p.slice(0, i), stem: name.slice(0, dot), ext: name.slice(dot + 1) } : { dir: i < 0 ? '' : p.slice(0, i), stem: name, ext: '' }; };
+const SCRIPT = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts', 'vue', 'svelte', 'astro']);
+/** What is left of a test's name (without its extension) once the part that says "test" is off, or null. */
+function subjectName({ dir, stem, ext }) {
+  const m = ext === 'py' ? /^test_(.+)$/.exec(stem) || /^(.+)_test$/.exec(stem) : ext === 'go' ? /^(.+)_test$/.exec(stem) : ext === 'rb' ? /^(.+)_(?:spec|test)$/.exec(stem) : null;
+  // pay.test, and pay.test.helpers
+  const dotted = m || /^(.+?)\.(?:test|spec)(?:\.|$)/.exec(stem);
+  return dotted ? dotted[1] : /(^|\/)__tests__$/.test(dir) ? stem : null;
+}
+/**
+ * The files a test may be about, going by its name, best first: pay.ts for pay.test.ts in the same folder, or for
+ * __tests__/pay.test.ts one folder up. `byStem` is a Map of "folder/name" (no extension) to paths. The language has
+ * to be the same, and the very same extension goes first.
+ */
+function subjectsOf(p, byStem) {
+  const at = split(p), name = subjectName(at);
+  if (name === null) return [];
+  const dirs = [at.dir, ...(/(^|\/)__tests__$/.test(at.dir) ? [at.dir.split('/').slice(0, -1).join('/')] : [])];
+  return dirs.flatMap((dir) => {
+    const list = (byStem.get(`${dir}/${name}`) || []).map((path) => ({ path, ext: split(path).ext }));
+    return [...list.filter((f) => f.ext === at.ext), ...list.filter((f) => f.ext !== at.ext && SCRIPT.has(f.ext) && SCRIPT.has(at.ext))].map((f) => f.path);
+  });
+}
+
 /**
  * Gives every test file a module. Returns a Map of path to { node, placed, from, ... } in the order of `files`:
  *   placed "glob"       the globs put it on a module (see testHomes), and a glob always wins
+ *   placed "sibling"    the module that owns the file it is named after, which sits beside it (`subject`)
  *   placed "imports"    the module that owns most of the files it imports. `files` of the `of` it imports are there.
  *   placed "directory"  it imports none of our code: the module with the most code in the nearest folder that
  *                       has any (`dir`). Code right in a folder counts before code deeper in it.
@@ -100,10 +159,12 @@ export function placeTests({ nodes, levels, files, owner, edges, isTest }) {
   const tests = new Set(paths.filter(isTest));
   const bump = (index, key, home) => { if (!index.has(key)) index.set(key, new Map()); index.get(key).set(home, (index.get(key).get(home) || 0) + 1); };
   // the code each module owns, by the folder it is right in and by every folder above it
-  const rightIn = new Map(), below = new Map();
+  const rightIn = new Map(), below = new Map(), byStem = new Map();
   for (const p of paths) {
     const home = owner.get(p);
     if (tests.has(p) || !homes.has(home)) continue;
+    const { dir, stem } = split(p), key = `${dir}/${stem}`;
+    byStem.set(key, [...(byStem.get(key) || []), p]);
     const dirs = foldersAbove(p);
     bump(rightIn, dirs[0], home);
     for (const d of dirs) bump(below, d, home);
@@ -136,6 +197,8 @@ export function placeTests({ nodes, levels, files, owner, edges, isTest }) {
     if (!tests.has(p)) continue;
     const from = owner.get(p) ?? 'unassigned';
     if (homes.has(from)) { placed.set(p, { node: from, placed: 'glob', from }); continue; }
+    const [subject] = subjectsOf(p, byStem);
+    if (subject) { placed.set(p, { node: owner.get(subject), placed: 'sibling', from, subject }); continue; }
     const mine = imported.get(p);
     if (mine) {
       const counts = new Map([...mine].map(([id, set]) => [id, set.size]));
@@ -188,6 +251,14 @@ export function splitTestLinks(graph) {
   return graph;
 }
 
+/** The TESTS lines of a build's report: that line, and the ones under it. */
+export function testLines(report) {
+  const lines = String(report).split('\n'), at = lines.findIndex((l) => l.startsWith('TESTS '));
+  if (at < 0) return [];
+  const end = lines.findIndex((l, i) => i > at && !l.startsWith('  '));
+  return lines.slice(at, end < 0 ? undefined : end);
+}
+
 const OFF = { on: false, errors: [], warnings: [], placed: new Map(), is: () => false, fileFields: () => ({}), intoStats: () => {}, report: () => [], result: () => null };
 
 /**
@@ -209,14 +280,17 @@ const OFF = { on: false, errors: [], warnings: [], placed: new Map(), is: () => 
 export function attachTests({ arch, model, nodes, files, owner, edges, globsAt }) {
   const read = readTests(arch, model);
   if (!model?.on) return { ...OFF, errors: read.errors };
-  const isTest = testPredicate(globsAt(read.patterns, 'tests.patterns'));
+  const extra = globsAt(read.patterns, 'tests.patterns');
+  const isTest = testPredicate(extra, globsAt(read.exclude, 'tests.exclude'));
   const placed = placeTests({ nodes, levels: model.levels, files, owner, edges, isTest });
   for (const [p, t] of placed) owner.set(p, t.node);
   const is = (p) => placed.has(p);
   const testFiles = files.filter((f) => is(f.path));
   const ids = new Set(testFiles.map((f) => 'f:' + f.path));
   const by = Object.fromEntries(PLACED.map((k) => [k, [...placed.values()].filter((t) => t.placed === k).length]));
-  const checks = [...placed].filter(([, t]) => t.placed !== 'glob').map(([file, t]) => ({ file, ...t }));
+  // the guesses, and the ones with no place: a glob and a sibling are sure enough to go unlisted
+  const checks = [...placed].filter(([, t]) => t.placed !== 'glob' && t.placed !== 'sibling').map(([file, t]) => ({ file, ...t }));
+  const folders = testFolders([...placed.keys()], extra, edges);
   const linkCount = (links) => [...links].filter((l) => testLink(l, ids)).length;
 
   const warnings = [];
@@ -227,7 +301,7 @@ export function attachTests({ arch, model, nodes, files, owner, edges, globsAt }
   const withCode = new Set(files.filter((f) => !is(f.path)).map((f) => owner.get(f.path)));
   const onlyTests = new Map();
   for (const t of placed.values()) if (t.placed === 'glob' && !withCode.has(t.node) && !hasParts.has(t.node)) onlyTests.set(t.node, (onlyTests.get(t.node) || 0) + 1);
-  for (const [id, n] of onlyTests) warnings.push(`node "${id}" holds only test files (${n}). On a map with lanes a test is counted on the module it tests and is not drawn, so this part shows up empty: take it out, and its tests go to the modules they import.`);
+  for (const [id, n] of onlyTests) warnings.push(`node "${id}" holds only test files (${n}). On a map with lanes a test is counted on the module it tests and is not drawn, so this part shows up empty: take it out, and its tests go to the modules they import.${[...placed].some(([p, t]) => t.node === id && folders.some((f) => p.startsWith(`${f.folder}/`))) ? ' If it is product code in a folder with a test-like name, list it in "tests.exclude".' : ''}`);
 
   const line = (c) => c.placed === 'imports' ? `${c.file} → ${c.node}  (by imports: ${c.files} of the ${plural(c.of, 'file')} it imports)`
     : c.placed === 'directory' ? `${c.file} → ${c.node}  (by directory: the nearest code is in ${c.dir ? `${c.dir}/` : 'the top folder'})`
@@ -240,10 +314,14 @@ export function attachTests({ arch, model, nodes, files, owner, edges, globsAt }
       if (!placed.size) return ['TESTS  0 test files'];
       const how = PLACED.filter((k) => k !== 'none' && by[k]).map((k) => `${by[k]} by ${k}`).join(', ');
       const lines = [`TESTS  ${placed.size - by.none} of ${plural(placed.size, 'test file')} placed${how ? ` (${how})` : ''} · ${plural(linkCount(links), 'link')} kept off the map`];
+      if (folders.length) {
+        const named = folders.slice(0, REPORT_FOLDERS).map((f) => `${f.folder}/ (${plural(f.files, 'file')}${f.used ? ', used by code' : ''})`).join(', ');
+        lines.push(`  tests by folder name only: ${named}${folders.length > REPORT_FOLDERS ? ` and ${folders.length - REPORT_FOLDERS} more` : ''}. Is any of it product code? List it in "tests.exclude".`);
+      }
       for (const c of checks.slice(0, REPORT_LINES)) lines.push(`  ${line(c)}`);
-      if (checks.length > REPORT_LINES) lines.push(`  … and ${checks.length - REPORT_LINES} more: "placed" on each test file in graph.json says how it got its module`);
+      if (checks.length > REPORT_LINES) lines.push(`  … and ${checks.length - REPORT_LINES} more: "tests.placements" in the output of build.mjs --check --json lists them all`);
       return lines;
     },
-    result: (links) => ({ files: placed.size, placed: placed.size - by.none, by, links: linkCount(links), placements: checks }),
+    result: (links) => ({ files: placed.size, placed: placed.size - by.none, by, links: linkCount(links), folders, placements: checks }),
   };
 }

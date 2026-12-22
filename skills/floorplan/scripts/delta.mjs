@@ -24,7 +24,7 @@ import { parseArgs, mapDir, gitRun, gitInfo, keepOutOfGit, startScript, unattend
 import { modelOn } from './lib/model.mjs';
 import { outsideMap } from './lib/tracked.mjs';
 import { readPlans, resolvePlan, comparePlan, planRef } from './lib/plans.mjs';
-import { DELTA_SCHEMA, deltaFile, compareMaps, resolveBase, changedFiles, comparableArch, fingerprint, shortCommit } from './lib/delta.mjs';
+import { DELTA_SCHEMA, deltaFile, compareMaps, resolveBase, changedFiles, inferBase, comparableArch, fingerprint, shortCommit } from './lib/delta.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -69,7 +69,9 @@ async function graphOf(from, arch, name) {
   const scan = readJsonFile(scanFile);
   fs.writeFileSync(archFile, JSON.stringify(comparableArch(arch, scan)));
   await script('build.mjs', `Mapping ${name}`, from, '--out', out, '--arch', archFile, '--scan', scanFile, '--graph-only');
-  return { scan, graph: readJsonFile(path.join(out, 'graph.json')), unresolved: scanned.counts.unresolvedImports };
+  const graph = readJsonFile(path.join(out, 'graph.json')), bytes = new Map(scan.files.map((f) => [f.path, f.bytes]));
+  for (const f of graph.files) f.bytes = bytes.get(f.p); // compareMaps doesn't take a tiny file for a moved one
+  return { scan, graph, unresolved: scanned.counts.unresolvedImports };
 }
 
 /** The plan --plan names, or a stop that says which there are. */
@@ -116,8 +118,14 @@ async function makeDelta(dir) {
   }
   const changes = changedFiles(root, base.commit, dir);
   const [then, now] = await Promise.all([graphOf(tree, baseArch, 'the base'), graphOf(root, arch, 'the code now')]);
-  const { warnings, altitude, why, ...rest } = compareMaps(then.graph, now.graph, { changes });
-  if (source === 'current') warnings.push(`${base.ref} has no committed architecture.json, so today's was used for both sides. A part or lane that is new since then does not show as new.`);
+  const guess = source === 'current' ? inferBase(then.graph, now.graph, changes) : null;
+  if (guess) then.graph = guess.graph;
+  const { warnings, altitude, why, ...rest } = compareMaps(then.graph, now.graph, { changes, inferred: guess?.parts });
+  if (guess) {
+    const { uncovered: n, renamed } = guess;
+    const missed = n ? ` Today's globs do not cover ${n} ${n === 1 ? 'file' : 'files'} of the base${renamed ? `, and ${renamed} of them ${renamed === 1 ? 'counts' : 'count'} as in the part that owns the renamed file now` : ''}.` : '';
+    warnings.push(`${base.ref} has no committed architecture.json, so today's was used for both sides.${missed} A lane that is new since then does not show as new, and a part does only when it owns code now and owned none at the base.`);
+  }
   if (then.unresolved > now.unresolved) warnings.push(`${then.unresolved} imports could not be followed at the base, and ${now.unresolved} now. The base is mapped without node_modules and other untracked files, so some links may look new that are not.`);
   let compared = {};
   if (plan) {

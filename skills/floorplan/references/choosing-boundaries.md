@@ -103,8 +103,9 @@ Only the wiring goes there. An entry file that also holds the logic of an area i
 Tests are an attribute of the module they test, not parts of the map. Don't make a "Tests" node, and don't list test files in `exclude`.
 
 - The build knows the usual names (`*.test.ts`, `tests/`, `test_*.py` and so on: the list is in [schema.md](schema.md#tests)). Add the project's own to `tests.patterns`: sample data, mocks, stories.
-- A module whose glob claims a test file keeps it. Any other test goes to the module that owns most of the files it imports, or else to the module with the most code in the nearest folder.
-- After building, read the `TESTS` lines. Each test placed by imports or by directory is listed with its module. When one is wrong, name the file in the right module's `paths`.
+- Product code can sit in a folder with a test-like name: the pages of an exam app, a `LabTests/` folder. The `TESTS` lines name the folders whose name alone made files tests. Put the ones that hold product code in `tests.exclude`, or they leave the map.
+- A module whose glob claims a test file keeps it. Any other test goes to the module that owns the file beside it that it's named after (`pay.ts` for `pay.test.ts`), or else to the module that owns most of the files it imports, or else to the module with the most code in the nearest folder.
+- After building, read the `TESTS` lines. Each test placed by imports or by directory is a guess, and is listed with its module (the first 200; `build.mjs --check --json` has all of them). Tests placed by glob or by sibling are only counted. When one is wrong, name the file in the right module's `paths`.
 - Shared test helpers land on whichever module they import most. That's fine: nobody reads the map for them.
 - `node "…" holds only test files` in the warnings means a Tests node is left over. Take it out.
 

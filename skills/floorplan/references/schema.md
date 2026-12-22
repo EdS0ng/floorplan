@@ -60,14 +60,15 @@ A map without `lanes` still builds, the older way: no levels, roles or columns, 
 
 On a map with lanes a test file isn't a card. It belongs to the module it tests and is counted there ("3 tests"), and its links are kept off the boards.
 
-These names are tests already: `*.test.*`, `*.spec.*`, anything in a folder called `test`, `tests`, `__tests__`, `spec`, `e2e` or ending in `Tests`, `test_*.py`, `*_test.py`, `conftest.py`, `*_test.go`, `*_spec.rb` and `*_test.rb`. `tests.patterns` adds the project's own names (sample data, mocks, stories), as globs. It only adds: nothing turns a built-in name off. `patterns` is the only key `tests` takes.
+These names are tests already: `*.test.*`, `*.spec.*`, anything in a folder called `test`, `tests`, `__tests__`, `spec`, `e2e` or ending in `Tests`, `test_*.py`, `*_test.py`, `conftest.py`, `*_test.go`, `*_spec.rb` and `*_test.rb`. `tests.patterns` adds the project's own names (sample data, mocks, stories), as globs. `tests.exclude` does the opposite: globs for files that are never tests, whatever else matches them. Use it for product code in a folder with a test-like name, such as an exam app's `src/app/tests/page.tsx`: `"tests": { "exclude": ["src/app/tests/**"] }`. An excluded file is an ordinary file, so a real test in that folder needs a narrower glob. `tests` takes no other keys.
 
 Each test file gets its module by the first rule that applies:
 1. **By glob.** A module's `paths` claim it. A glob always wins. A domain or system with no smaller parts counts as a module here.
-2. **By imports.** The module that owns most of the files it imports.
-3. **By directory.** The module with the most code in the nearest folder.
+2. **By sibling.** The module that owns the file it is named after, in the same folder: `pay.ts` for `pay.test.ts` or `pay.spec.ts`, `pay.py` for `test_pay.py` or `pay_test.py`, `pay.go` for `pay_test.go`, `pay.rb` for `pay_spec.rb`. For a file in `__tests__/`, also one folder up.
+3. **By imports.** The module that owns most of the files it imports.
+4. **By directory.** The module with the most code in the nearest folder.
 
-The build reports it, and lists every file it placed by rule 2 or 3:
+The build reports how many went by each rule. Rules 3 and 4 are guesses, so it lists those files, up to 200, and so does `refresh.mjs`. A longer list says how many more there are: `build.mjs --check --json` has them all, in `tests.placements`.
 
 ```
 TESTS  3 of 3 test files placed (1 by glob, 2 by imports) · 3 links kept off the map
@@ -75,6 +76,12 @@ TESTS  3 of 3 test files placed (1 by glob, 2 by imports) · 3 links kept off th
 ```
 
 To move a test, name it in the `paths` of the right module.
+
+When a folder's name alone made files tests, a line names the folder (up to 8, and all of them in `tests.folders` of `--json`), because product code may have been taken for tests. "Used by code" means that code which isn't a test imports them, which is a strong sign of that. A `__tests__` folder isn't named, and neither is a file whose own name or `tests.patterns` makes it a test:
+
+```
+  tests by folder name only: src/LabTests/ (4 files, used by code), tests/ (2 files). Is any of it product code? List it in "tests.exclude".
+```
 
 ## nodes
 
@@ -243,7 +250,7 @@ A change plan says how a change that isn't built yet alters the map: which parts
 - **Landed** means the map already matches the op. The build works it out each time; nothing writes it into the plan. Imports and matched web requests land by themselves. A link of another kind lands once it is an `edges` entry in architecture.json.
 - **Altitude** is the highest level the plan reaches, by the delta's rule on the map with all the ops done. It stays the same while ops land.
 - The build prints one line per plan: `gift-cards (proposed): altitude domain · 0 of 5 ops landed`.
-- Problems are only ever warnings. A file that isn't valid JSON, has another `$schema`, or has an unknown op is left out whole. An op that names something that isn't on the map is left out alone.
+- Problems are only ever warnings. A file that isn't valid JSON, has another `$schema`, or has an unknown op is left out whole. An op that names something that isn't on the map is left out alone, and so is an `add` whose parents lead back to the part itself.
 - Change plans need a map with `lanes`. On a map without them, `plans/` gives one warning and is ignored.
 - `"git": "authored"` keeps `plans/*.json` in git. An exported copy of the map never holds a plan.
 
@@ -253,6 +260,10 @@ A change plan says how a change that isn't built yet alters the map: which parts
 - `plan`: the plan's id, title, altitude, and how many of its ops landed.
 - `unplanned`: what the change did that the plan doesn't say. Entries read like ops, with a `text` in plain words. A `change` entry has the `files` that changed, `interface` when exports changed, and `fields` when its place on the map did. A new or removed lane has `lane` in place of `node`.
 - `untouched`: the plan's ops that aren't on the map after the change.
+
+How it compares:
+- A file that moved or was renamed is one file, not one removed and one added. Files under 32 bytes are never paired this way: every empty `__init__.py` is the same, so they count as one removed and one added.
+- When the base has no committed architecture.json (`"arch": "current"`), today's is used for both sides, and a warning says how many files of the base its globs don't cover. A renamed file counts as in the part that owns it now. A part that owns code now and owned none at the base is listed as added with `"inferred": true`, and `why` says that it is inferred.
 
 What follows from an op counts as planned: everything inside a part the plan adds, the links that go with a removed part, and edits in the part a planned link starts from. Test files, and files that aren't on the map, aren't compared.
 

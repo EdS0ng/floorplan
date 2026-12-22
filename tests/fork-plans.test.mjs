@@ -150,6 +150,37 @@ test('a bad reference or value leaves out that op alone, or that value, with a w
   assert.deepEqual(odd.plan.nodes, [{ id: 'room.loans.fines', parent: 'room.loans', label: 'Late fees', kind: 'feature', summary: 'What a late book costs.', level: 'module', role: 'product' }]);
 });
 
+test('an "add" whose parents lead back to itself is left out with a warning, and nothing loops', () => {
+  // in a process of its own, so a loop is a failure and not a test run that never ends
+  const libs = path.join(SKILL, 'scripts', 'lib');
+  const at = (file) => JSON.stringify(new URL(`file://${path.join(libs, file)}`).href);
+  const inChild = (body, input) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `import fs from 'node:fs';\nimport { resolvePlan } from ${at('plans.mjs')};\nimport { compareMaps } from ${at('delta.mjs')};\nconst input = JSON.parse(fs.readFileSync(0, 'utf8'));\n${body}`], { input: JSON.stringify(input), encoding: 'utf8', timeout: 20000 }));
+  const node = (id, parent) => add({ id, parent, label: id });
+  const cases = {
+    itself: [node('room.loans', 'room.loans')],
+    'each other': [node('room.loans', 'room.shelves'), node('room.shelves', 'room.loans')],
+    'its own part': [node('room.loans', 'room.loans.desk')],
+    'through a new part': [node('room.loans', 'room.new'), node('room.new', 'room.loans')],
+    // with the first one left out, the map's own parent of it closes a second ring
+    'a second ring': [node('room.loans.desk', 'room.loans.desk'), node('room.loans', 'room.loans.desk')],
+  };
+  const results = inChild(`const out = {};
+    for (const [name, ops] of Object.entries(input.cases)) out[name] = resolvePlan({ id: 'x', file: 'plans/x.json', title: 'X', request: '', status: 'proposed', ops: [...ops, { op: 'change', node: 'room.dates' }] }, input.graph);
+    console.log(JSON.stringify(out));`, { cases, graph: base });
+  for (const [name, ops] of Object.entries(cases)) {
+    const { plan, warnings } = results[name];
+    assert.deepEqual([plan.leftOut, plan.ops.map((o) => o.op), plan.nodes, plan.altitude], [ops.length, ['change'], [], 'code'], name);
+    for (const w of warnings) assert.match(w, /is left out: its parents lead back to "room\.[a-z.]+" itself$/, name);
+    assert.equal(warnings.length, ops.length, name);
+  }
+  // a ghost under a part that is left out, where the part is on the map: the ghost stays
+  const under = resolve([node('room.loans', 'room.loans'), add(FINES)]);
+  assert.deepEqual([under.plan.nodes.map((n) => n.id), under.plan.leftOut], [[FINES.id], 1]);
+  // and the comparison stands a ring in the graphs it is given
+  const ring = { ...base, nodes: base.nodes.map((n) => (n.id === 'room.loans' ? { ...n, level: 'module', parent: 'room.shelves' } : n.id === 'room.shelves' ? { ...n, level: 'module', parent: 'room.loans' } : n)) };
+  assert.ok(inChild('console.log(JSON.stringify(compareMaps(input.base, input.ring).altitude));', { base, ring }));
+});
+
 test('the kinds a plan may use are the build\'s own', () => {
   const src = fs.readFileSync(path.join(SKILL, 'scripts', 'build.mjs'), 'utf8');
   const list = (name) => JSON.parse(new RegExp(`export const ${name} = (\\[[^\\]]*\\])`).exec(src)[1].replace(/'/g, '"'));

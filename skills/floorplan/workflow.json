@@ -214,7 +214,7 @@
         "Audience: leave `audience` unset (everyone) unless the code is plainly for engineers (a library, an SDK, infrastructure code). Write `project.summary`, every node `label` and `summary`, and the tour in plain language for the app's owner (\"Plain language\" in writing-descriptions.md). Use short labels like \"Order handling\" rather than \"Orders API (Express)\". For everyone, framework and tool names (Express, React, FastAPI, Docker…) may appear once, in `project.summary`; keep them out of node summaries, flow notes and the tour, which say what each part does instead.",
         "Say what the code does today, not what its names suggest (\"Say what it does today\" in writing-descriptions.md): if a part, a flow step or a tour stop is a placeholder that only replies or stores nothing yet, say so.",
         "Paths are relative to the codebase root and use forward slashes. With several repos side by side, they start with the repo folder, e.g. `api-service/src/**`.",
-        "If you were given your last architecture.json and what the build said about it, fix every error the build names, and give each sizeable directory under \"unassigned, by directory\" a home (or an `ignore` entry for things that aren't the system: generated code, vendored copies, fixtures). Reword every label and summary a \"plain language:\" warning names, using the plain phrase it suggests, and split a part the build says holds many files in folders of their own into children by feature area. Check the `TESTS` lines: when a test file went to the wrong module, name it in the right module's `paths`. Keep the rest as it was.",
+        "If you were given your last architecture.json and what the build said about it, fix every error the build names, and give each sizeable directory under \"unassigned, by directory\" a home (or an `ignore` entry for things that aren't the system: generated code, vendored copies, fixtures). Reword every label and summary a \"plain language:\" warning names, using the plain phrase it suggests, and split a part the build says holds many files in folders of their own into children by feature area. Check the `TESTS` lines: when a test file went to the wrong module, name it in the right module's `paths`. Check there too for product code that a built-in pattern took for tests (a folder of pages called `tests`), and list it in `tests.exclude`. Keep the rest as it was.",
         "Keep the top-level `git`, `lanes` and `tests` keys, and every node's `lane`, `role` and `level`, that your last architecture.json has, unless the build says one is wrong. Without `git` the whole map folder goes back out of git, and the build doesn't count that as an error.",
         "Submit the complete architecture.json."
       ],
@@ -348,9 +348,10 @@
         "tests": {
           "type": "object",
           "additionalProperties": false,
-          "description": "fp2: which files are tests, on top of the usual names",
+          "description": "fp2: which files are tests, on top of the usual names, and which are not",
           "properties": {
-            "patterns": { "type": "array", "items": { "type": "string" } }
+            "patterns": { "type": "array", "items": { "type": "string" } },
+            "exclude": { "type": "array", "items": { "type": "string" }, "description": "fp2: globs for files that are never tests, such as product code in a folder called tests" }
           }
         },
         "nodes": {

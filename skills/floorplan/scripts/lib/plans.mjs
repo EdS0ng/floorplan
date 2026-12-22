@@ -177,7 +177,14 @@ function readAdds(raw, graph, byId, didYouMean, warn) {
     const node = { id: n.id, parent: n.parent || null, label: n.label, kind, summary: isStr(n.summary) ? n.summary : '' };
     waiting.set(n.id, { i, node: kind === 'external' ? node : { ...node, ...(level ? { level } : {}), ...(role ? { role } : {}), ...(lane ? { lane } : {}) } });
   });
-  // a part goes in once its parent is there, so a parent that isn't anywhere, or two that name each other, never do
+  // a part inside itself would send every walk up the map round for ever. The plan's parents go before the map's
+  // (and again without the ones left out: where the map has such a part may close another ring)
+  for (let before = -1; waiting.size !== before;) {
+    before = waiting.size;
+    const planned = parentsOf([...byId.values(), ...[...waiting.values()].map((w) => w.node)]);
+    for (const [id, { i }] of [...waiting].filter(([x]) => within(planned.get(x), x, planned))) { waiting.delete(id); bad.add(i); warn(i, `is left out: its parents lead back to "${id}" itself`); }
+  }
+  // a part goes in once its parent is there, so one whose parent isn't anywhere never does
   for (let before = -1; ghosts.size !== before;) {
     before = ghosts.size;
     for (const [id, { node }] of waiting) if (!ghosts.has(id) && (!node.parent || byId.has(node.parent) || ghosts.has(node.parent))) ghosts.set(id, node);

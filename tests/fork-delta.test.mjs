@@ -10,7 +10,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { SKILL, lib, makeProject, run, scanAndBuild, readJson, writeJson, readGraph, cleanup } from './helpers.mjs';
 
-const { ALTITUDES, compareMaps, deltaTask, refProblem, resolveBase, changedFiles, comparableArch, withDeltaTask } = await lib('delta.mjs');
+const { ALTITUDES, MIN_PAIR_BYTES, compareMaps, inferBase, deltaTask, refProblem, resolveBase, changedFiles, comparableArch, withDeltaTask } = await lib('delta.mjs');
 
 // ---------- git and the scripts ----------
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
@@ -144,6 +144,25 @@ test('module: a file moved to another module, with git\'s rename or without it',
   }
 });
 
+test('code: an empty or tiny file that goes and another like it that comes are two files, not one that moved', () => {
+  for (const text of ['', 'export {};\n']) for (const staged of [false, true]) {
+    const root = shed();
+    try {
+      write(root, 'server/loans/old/index.js', text);
+      commitAll(root, 'Add a small file');
+      fs.rmSync(path.join(root, 'server/loans/old/index.js'));
+      write(root, 'server/repairs/new/index.js', text);
+      if (staged) git(root, 'add', '-A');
+      if (staged) assert.equal(changedFiles(root, 'HEAD', path.join(root, 'floorplan')).renamed.length, 1, 'git itself pairs them');
+      const d = delta(root, '--no-build', '--base', 'HEAD').json.delta;
+      assert.equal(d.altitude, 'code');
+      assert.deepEqual([d.files.moved, d.files.renamed], [[], []]);
+      assert.deepEqual([d.files.added, d.files.removed], [[{ path: 'server/repairs/new/index.js', node: 'repairs.bench' }], [{ path: 'server/loans/old/index.js', node: 'loans.ledger' }]]);
+    } finally { cleanup(root); }
+  }
+  assert.ok(Object.values(FILES).every((t) => t.length >= MIN_PAIR_BYTES), 'one line of real code is enough to pair');
+});
+
 test('module: a new link between modules of one domain', () => {
   const d = deltaOf((root) => append(root, 'web/loans/page.js', `import { fine } from '../../server/loans/fines.js';\n`));
   assert.equal(d.altitude, 'module');
@@ -222,6 +241,70 @@ test('a base without an architecture.json is mapped with today\'s, and says so',
   assert.equal(d.arch, 'current');
   assert.equal(d.altitude, 'code');
   assert.match(d.warnings.join('\n'), /main has no committed architecture\.json, so today's was used for both sides/);
+});
+
+/** A bike shed whose web/repairs/ folder was called web/mending/ at the base, and no map in git. `then` changes the base. */
+function renamedShed(then, change, body, { staged = true } = {}) {
+  const root = makeProject({ ...FILES, 'web/repairs/form.js': `import { mend } from '../../server/repairs/bench.js';\nimport { stamp } from './index.js';\nexport function form() { return mend(stamp); }\n`, 'web/repairs/form.test.js': `import { form } from './form.js';\nform();\n`, 'web/repairs/index.js': `export { stamp } from '../../shared/clock.js';\n` });
+  try {
+    initRepo(root);
+    fs.renameSync(path.join(root, 'web/repairs'), path.join(root, 'web/mending'));
+    then?.(root);
+    commitAll(root, 'Open the shed');
+    fs.renameSync(path.join(root, 'web/mending'), path.join(root, 'web/repairs'));
+    writeJson(archFile(root), ARCH);
+    change?.(root);
+    if (staged) git(root, 'add', '-A');
+    const r = delta(root, '--no-build');
+    assert.equal(r.code, 0, r.json.report);
+    body(r.json.delta);
+  } finally { cleanup(root); }
+}
+
+test('a base without a map: a renamed folder is a rename, not new links and files from nowhere', () => {
+  for (const staged of [true, false]) renamedShed(null, null, (d) => {
+    assert.deepEqual([d.arch, d.altitude], ['current', 'code'], JSON.stringify(d.why));
+    assert.deepEqual([d.links.domain, d.links.module], [{ added: [], removed: [] }, { added: [], removed: [] }]);
+    assert.deepEqual([d.nodes.added, d.files.moved, d.tests.moved], [[], [], []]);
+    assert.deepEqual([paths(d.files.renamed), paths(d.tests.renamed)], [['web/repairs/form.js', 'web/repairs/index.js'], ['web/repairs/form.test.js']]);
+    assert.match(d.warnings.join('\n'), /used for both sides\. Today's globs do not cover 2 files of the base, and 2 of them count as in the part that owns the renamed file now\./);
+  }, { staged });
+  // what is new besides the rename still shows, and so does a base file that is gone
+  renamedShed((root) => write(root, 'web/mending/old.js', 'export function neverUsedAnywhere() { return 0; }\n'), (root) => {
+    fs.rmSync(path.join(root, 'web/repairs/old.js'));
+    append(root, 'web/loans/page.js', `import { form } from '../repairs/form.js';\n`);
+  }, (d) => {
+    assert.equal(d.altitude, 'domain');
+    assert.deepEqual(d.links.domain.added, [{ from: 'loans', to: 'repairs', kind: 'import' }]);
+    assert.deepEqual(d.files.removed, [{ path: 'web/mending/old.js', node: 'unassigned' }]);
+    assert.match(d.warnings.join('\n'), /do not cover 3 files of the base, and 2 of them count/);
+  });
+});
+
+test('a base without a map: a part that owns code now and owned none then is added, and marked as inferred', () => {
+  const more = (root) => {
+    write(root, 'server/club/members.js', 'export const members = ["a neighbour", "another one"];\n');
+    setArch(root, (a) => a.nodes.push({ id: 'club', parent: 'shed', label: 'Club', kind: 'feature', summary: 'Members.' }, { id: 'club.list', parent: 'club', label: 'Member list', lane: 'server', summary: 'Who is in.', paths: ['server/club/**'] }));
+  };
+  const d = deltaOf(more, { mapped: false });
+  assert.equal(d.altitude, 'domain');
+  assert.deepEqual(d.nodes.added.map((n) => [n.id, n.inferred]), [['club', true], ['club.list', true]]);
+  assert.deepEqual(d.why, ['New domain: Club', 'Inferred, because the base has no committed map: Club, Member list are new, with code now and none at the base']);
+  // with a map at the base nothing is inferred
+  const known = deltaOf(more);
+  assert.deepEqual([known.altitude, known.nodes.added.map((n) => n.inferred), known.why], ['domain', [undefined, undefined], ['New domain: Club']]);
+  // a part that owns no code at either side is not taken for new
+  const empty = deltaOf((root) => setArch(root, (a) => a.nodes.push({ id: 'club', parent: 'shed', label: 'Club', kind: 'feature', summary: 'Members.' })), { mapped: false });
+  assert.deepEqual([empty.altitude, empty.nodes.added], ['none', []]);
+});
+
+test('inferBase changes neither graph, and leaves an outside service alone', () => {
+  const nodes = [{ id: 's', parent: null, label: 'S', kind: 'service' }, { id: 'd', parent: 's', label: 'D', kind: 'service' }, { id: 'x', parent: 'd', label: 'X', kind: 'external' }];
+  const then = { nodes, files: [{ p: 'a.js', n: 's', h: '1' }], links: [] }, now = { nodes, files: [{ p: 'a.js', n: 's', h: '1' }, { p: 'd/b.js', n: 'd', h: '2' }], links: [] };
+  const was = structuredClone([then, now]);
+  const r = inferBase(then, now, null);
+  assert.deepEqual([[...r.parts], r.graph.nodes.map((n) => n.id), r.uncovered, r.renamed], [['d'], ['s', 'x'], 0, 0]);
+  assert.deepEqual([then, now], was);
 });
 
 test('names of files that the other side does not have stop neither build', () => {

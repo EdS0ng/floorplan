@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileGlob, globProblem, parseArgs, mapDir, unattendedMode, printJson, readJsonFile } from './lib/common.mjs';
 import { isUnbuiltClone } from './lib/tracked.mjs'; // fp2
+import { testLines } from './lib/tests.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -236,7 +237,9 @@ if (byDir.size) {
 }
 L.push('');
 L.push('BUILD');
-L.push(buildOut.split('\n').filter((l) => /^(✗|!|  - |ASSIGNMENT|  unassigned|    |TESTS|DELTA|DESCRIPTIONS|  Run describe|✓)/.test(l)).slice(0, 40).join('\n')); // fp2: TESTS, DELTA
+const testReport = new Set(testLines(buildOut)); // fp2: every TESTS line is passed on, and the other lines up to 40
+let others = 0;
+L.push(buildOut.split('\n').filter((l) => testReport.has(l) || (/^(✗|!|  - |ASSIGNMENT|  unassigned|    |DELTA|DESCRIPTIONS|  Run describe|✓)/.test(l) && others++ < 40)).join('\n')); // fp2: testReport, DELTA
 L.push('');
 // NEXT, with a stable code per item so a program can act on it (see docs/unattended.md)
 const todo = [];
