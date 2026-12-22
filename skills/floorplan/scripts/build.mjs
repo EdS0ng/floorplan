@@ -19,6 +19,7 @@ import { buildScreens } from './lib/screens.mjs';
 import { writeClaudeMd } from './lib/claudemd.mjs';
 import { detectAgent } from './lib/agent.mjs';
 import { prepareModel, checkModel, nodeFields, metaModel } from './lib/model.mjs'; // fp2
+import { attachTests, splitTestLinks } from './lib/tests.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, '..');
@@ -245,6 +246,10 @@ for (const f of included) {
 }
 for (const m of matchers) m.hits.forEach((h, i) => { if (!h && m.paths[i] !== NEVER) warn(`node "${m.id}" path "${m.paths[i].glob}" matches no included file`); });
 if (ambiguous) warn(`${ambiguous} file(s) matched two sibling nodes equally; the first declared won. Make globs more specific or add an exclude. e.g. ${ambiguousEx.join('; ')}`);
+// fp2: tests as an attribute (lib/tests.mjs). On a map with lanes a test file belongs to the module it tests:
+// one that no module's glob claims moves, in `owner`, to the module that owns most of the files it imports.
+const tests = attachTests({ arch, model, nodes, files: included, owner, edges: scan.edges, globsAt });
+tests.errors.forEach(err); tests.warnings.forEach(warn);
 
 // ---------- endpoints ----------
 const resolveEndpoint = (ref, where) => {
@@ -448,6 +453,7 @@ for (const f of included) {
     id = id === 'unassigned' ? null : byId.get(id)?.parent;
   }
 }
+tests.intoStats(stats, (id) => byId.get(id)?.parent); // fp2: test files leave files and loc for stats.tests and stats.testLoc
 
 // ---------- plain language (maps for everyone) ----------
 // Developer words in a part's label or summary, from the one list in lib/names.mjs. Only ever a warning:
@@ -472,7 +478,7 @@ const hasChildren = new Set(nodes.filter((n) => n?.parent).map((n) => n.parent))
 const partsToSplit = [];
 for (const n of nodes) {
   if (!n?.id || hasChildren.has(n.id) || ['external', 'test', 'data'].includes(n.kind)) continue;
-  const mine = included.filter((f) => owner.get(f.path) === n.id).map((f) => f.path.split('/').slice(0, -1));
+  const mine = included.filter((f) => owner.get(f.path) === n.id && !tests.is(f.path)).map((f) => f.path.split('/').slice(0, -1)); // fp2: tests are no cards
   if (mine.length <= PART_FILES) continue;
   let common = mine[0];
   for (const d of mine) { let i = 0; while (i < common.length && i < d.length && common[i] === d[i]) i++; common = common.slice(0, i); }
@@ -522,6 +528,7 @@ const byKind = {};
 for (const l of links.values()) byKind[l.k] = (byKind[l.k] || 0) + 1;
 if (leftOut.line) report.push(leftOut.line);
 report.push(`LINKS  ${[...links.values()].length} (${Object.entries(byKind).map(([k, v]) => `${k} ${v}`).join(', ')})`);
+report.push(...tests.report(links.values())); // fp2: the TESTS line, and each test file that was placed by a guess
 const describedFiles = included.filter((f) => fileDesc.get(f.path)?.d || f.desc).length;
 const describedRoutes = routesIn.filter((r) => routeDesc.get(routeKey(r))?.d || r.desc).length;
 const noSummary = nodes.filter((n) => n?.id && !isStr(n.summary)).map((n) => n.id);
@@ -544,6 +551,7 @@ const result = (extra) => ({
   unassignedByDirectory: unassignedByDir.map(([dir, files]) => ({ dir, files })),
   nodes: nodes.filter((n) => n?.id && !n.parent && stats.has(n.id)).map((n) => ({ id: n.id, kind: n.kind, files: stats.get(n.id).files, loc: stats.get(n.id).loc })),
   links: { total: links.size, byKind },
+  ...(tests.on ? { tests: tests.result(links.values()) } : {}), // fp2
   descriptions: {
     files: { described: describedFiles, total: included.length },
     routes: { described: describedRoutes, total: routesIn.length },
@@ -601,6 +609,7 @@ const graph = {
       ...(f.h ? { h: f.h, sig: f.sig } : {}),
       ...(f.symbols ? { s: f.symbols.map((s) => [s.name, s.kind, s.line, s.default ? 1 : 0, s.doc || '']) } : {}),
       ...(notes.has(f.path) ? notes.get(f.path) : {}),
+      ...tests.fileFields(f.path), // fp2: t and placed, on a test file
     };
   }),
   routes: routesIn.map((r) => {
@@ -617,6 +626,8 @@ const graph = {
 if (!scan.blueprint) try { graph.health = buildHealth({ graph, scan, arch, root }); } catch (e) { warn(`health check failed: ${e.message}`); graph.health = { issues: [] }; }
 try { graph.screens = buildScreens({ graph, scan, arch, root }); } catch (e) { warn(`screen detection failed: ${e.message}`); graph.screens = []; }
 if (scan.blueprint) try { graph.health = buildPlanHealth({ graph, scan }); } catch (e) { warn(`design review failed: ${e.message}`); graph.health = { issues: [] }; }
+// fp2: Health and Screens have read every link. Now the ones with a test file at an end leave graph.links for graph.testLinks.
+if (tests.on) splitTestLinks(graph);
 // issues people marked "not a problem" on the map (saved by serve.mjs) stay listed, set apart, and leave the counts
 const dismissedFile = path.join(outDir, 'health-dismissed.json');
 if (graph.health?.issues && fs.existsSync(dismissedFile)) {

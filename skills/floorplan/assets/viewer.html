@@ -787,7 +787,8 @@ const dirs = new Map();
 
 for (const n of G.nodes) addChild(n.parent ? 'n:' + n.parent : 'root', 'n:' + n.id);
 const filesByNode = new Map();
-for (const f of G.files) { if (!filesByNode.has(f.n)) filesByNode.set(f.n, []); filesByNode.get(f.n).push(f); }
+// fp2: a test file (f.t) is counted on its module's card and is no card itself, so it is on no board
+for (const f of G.files) { if (f.t) continue; if (!filesByNode.has(f.n)) filesByNode.set(f.n, []); filesByNode.get(f.n).push(f); }
 const GROUP_AT = 24;
 for (const [nid, list] of filesByNode) {
   const parent = 'n:' + nid;
@@ -814,6 +815,7 @@ for (const [nid, list] of filesByNode) {
 const routesByFile = new Map();
 routes.forEach((r, i) => { if (!routesByFile.has(r.f)) routesByFile.set(r.f, []); routesByFile.get(r.f).push(i); });
 for (const f of G.files) {
+  if (f.t) continue; // fp2: nor is what is in a test file
   const rs = routesByFile.get(f.p) || [];
   const handlers = new Set(rs.map((i) => routes[i].h));
   rs.forEach((i) => addChild('f:' + f.p, 'r:' + i));
@@ -1010,6 +1012,7 @@ function cardFoot(item) {
   else if (i.type === 'dir') size = plural(statsOf(item).files, 'file');
   else if (i.type === 'module') size = 'this file';
   else if (i.type === 'file') { const nr = (routesByFile.get(i.f.p) || []).length; size = nr ? plural(nr, 'endpoint') : ''; }
+  if (i.type === 'node' && i.n.stats?.tests) size = [size, h(plural(i.n.stats.tests, 'test'))].filter(Boolean).join(' · '); // fp2: the tests of this part and of the parts in it
   const rec = recentOf(item), inside = recentIn.get(item.startsWith('m:') ? 'f:' + item.slice(2) : item);
   const pill = rec ? `<span class="rw">${recentLabel(rec)}</span>` : inside ? `<span class="rw soft">${inside.length} changed</span>` : '';
   return size || pill ? `<div class="foot">${size ? `<span class="meta">${size}</span>` : '<span></span>'}${pill}</div>` : '';
@@ -1829,7 +1832,7 @@ function edgePanel(e) {
 // ======================= search (command palette) =======================
 const index = [
   ...G.nodes.map((n) => ({ id: 'n:' + n.id, name: n.label, desc: n.summary || '', path: n.id, kind: n.kind, w: 4 })),
-  ...G.files.map((f) => ({ id: 'f:' + f.p, name: f.name, desc: f.d || '', path: f.p, kind: 'file', w: 3 })),
+  ...G.files.filter((f) => !f.t).map((f) => ({ id: 'f:' + f.p, name: f.name, desc: f.d || '', path: f.p, kind: 'file', w: 3 })), // fp2: test files are not in the search
   ...routes.map((r, i) => ({ id: 'r:' + i, name: r.name, desc: r.d || '', path: `${r.m} ${r.p}`, kind: 'route', w: 3 })),
   ...G.files.flatMap((f) => (f.s || []).map((s, i) => ({ id: `s:${f.p}#${i}`, name: s[0], desc: s[4] || '', path: f.p, kind: symIcon(s[1]), w: 1 }))).filter((x) => parentOf.has(x.id)),
 ];

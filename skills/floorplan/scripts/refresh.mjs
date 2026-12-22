@@ -204,7 +204,7 @@ if (byDir.size) {
 }
 L.push('');
 L.push('BUILD');
-L.push(buildOut.split('\n').filter((l) => /^(✗|!|  - |ASSIGNMENT|  unassigned|    |DESCRIPTIONS|  Run describe|✓)/.test(l)).slice(0, 40).join('\n'));
+L.push(buildOut.split('\n').filter((l) => /^(✗|!|  - |ASSIGNMENT|  unassigned|    |TESTS|DESCRIPTIONS|  Run describe|✓)/.test(l)).slice(0, 40).join('\n')); // fp2: TESTS
 L.push('');
 // NEXT, with a stable code per item so a program can act on it (see docs/unattended.md)
 const todo = [];

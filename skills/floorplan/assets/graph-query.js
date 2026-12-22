@@ -107,14 +107,17 @@ function createGraphQuery(G) {
       if (n.details) res.details = n.details;
       res.size = { files: n.stats.files, loc: n.stats.loc };
       res.children = (kidsOf.get(n.id) || []).map((k) => ({ id: 'n:' + k, name: nodes.get(k).label, description: nodes.get(k).summary || '', ...modelOf(nodes.get(k)) })); // fp2: modelOf
-      const fl = G.files.filter((f) => owners('f:' + f.p).includes(n.id)).sort((a, z) => z.loc - a.loc);
+      const mine = G.files.filter((f) => owners('f:' + f.p).includes(n.id)).sort((a, z) => z.loc - a.loc);
+      const fl = mine.filter((f) => !f.t), tl = mine.filter((f) => f.t); // fp2: a node's tests are listed apart from its files
       res.files = fl.slice(0, 12).map((f) => ({ id: 'f:' + f.p, name: f.name, description: f.d || '' }));
       if (fl.length > 12) res.moreFiles = fl.length - 12;
+      // fp2: on a map with lanes, how many tests the node and the parts in it have, and which files they are
+      if (n.stats.tests !== undefined) res.tests = { count: n.stats.tests, loc: n.stats.testLoc, files: tl.slice(0, 30).map((f) => ({ id: 'f:' + f.p, name: f.name, description: f.d || '', placed: f.placed })), ...(tl.length > 30 ? { more: tl.length - 30 } : {}) };
       res.endpoints = routes.filter((r) => owners('f:' + r.f).includes(n.id)).length;
       Object.assign(res, connections(id));
     } else if (id.startsWith('f:')) {
       const f = files.get(id.slice(2));
-      Object.assign(res, { loc: f.loc, module: { id: 'n:' + f.n, name: nodes.get(f.n)?.label }, ...(f.note ? { note: f.note } : {}) });
+      Object.assign(res, { loc: f.loc, module: { id: 'n:' + f.n, name: nodes.get(f.n)?.label }, ...(f.note ? { note: f.note } : {}), ...(f.t ? { test: true, placed: f.placed } : {}) }); // fp2: test, placed
       const rs = routesByFile.get(f.p) || [];
       if (rs.length) res.endpoints = rs.slice(0, 40).map((ri) => ({ id: 'r:' + ri, method: routes[ri].m, path: routes[ri].p, name: routes[ri].name }));
       const handlers = new Set(rs.map((ri) => routes[ri].h));
