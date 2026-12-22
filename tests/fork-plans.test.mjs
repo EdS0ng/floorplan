@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { SKILL, lib, makeProject, run, scanAndBuild, readJson, writeJson, readGraph, cleanup } from './helpers.mjs';
 
 const { PLAN_SCHEMA, STATUSES, OPS, NODE_KINDS, LINK_KINDS, readPlans, resolvePlan } = await lib('plans.mjs');
-const { scriptBlocks } = await import(new URL('../skills/floorplan/assets/page-safety.mjs', import.meta.url));
+const { scriptBlocks, withoutPlans } = await import(new URL('../skills/floorplan/assets/page-safety.mjs', import.meta.url));
 const ELK = createRequire(import.meta.url)(path.join(SKILL, 'assets', 'vendor', 'elk.bundled.js'));
 
 const FILES = {
@@ -515,6 +515,30 @@ test('no copy to share carries a plan, or what a delta says about one', () => {
     assert.deepEqual([g.plans, g.delta.plan, g.delta.unplanned, g.delta.untouched], [undefined, undefined, undefined, undefined]);
     assert.ok(!data.includes('Charge late fees'));
   });
+});
+
+test('the copy for the Claude app (--artifact) carries no plan either, and the map on disk keeps them', () => {
+  deltaWith(DEMO, buildFees, (dir) => {
+    run('build.mjs', dir, '--no-claude-md', '--artifact');
+    const page = (file) => {
+      const data = scriptBlocks(fs.readFileSync(path.join(dir, 'floorplan', file), 'utf8')).map((b) => b.body).find((s) => s.startsWith('window.FLOORPLAN = '));
+      return { data, g: JSON.parse(data.slice('window.FLOORPLAN = '.length, -1)) };
+    };
+    const { data, g } = page('artifact.html');
+    assert.equal(g.delta.altitude, 'module', 'what the change did is still there');
+    assert.deepEqual([g.plans, g.delta.plan, g.delta.unplanned, g.delta.untouched], [undefined, undefined, undefined, undefined]);
+    assert.ok(!data.includes('Charge late fees'));
+    const own = page('index.html').g;
+    assert.ok(own.plans.length && own.delta.plan && own.delta.unplanned && own.delta.untouched);
+  });
+});
+
+test('withoutPlans: one function for every copy to share, which leaves the graph it was given alone', () => {
+  const graph = { nodes: [], plans: [{ id: 'demo' }], delta: { altitude: 'code', plan: { id: 'demo' }, unplanned: [], untouched: [] } };
+  const before = structuredClone(graph);
+  assert.deepEqual(withoutPlans(graph), { nodes: [], delta: { altitude: 'code' } });
+  assert.deepEqual(graph, before);
+  assert.deepEqual(withoutPlans({ nodes: [] }), { nodes: [] }, 'a map with neither gets no new keys');
 });
 
 test('readPlans reads a folder that is not there as no plans', () => {

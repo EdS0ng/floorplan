@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 // written next to this file by the build: how data goes into the page, and the page's Content-Security-Policy
-import { scriptJson, withPolicy, editorTemplate } from './page-safety.mjs';
+import { scriptJson, withPolicy, editorTemplate, withoutPlans } from './page-safety.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -70,13 +70,10 @@ function exportMap(include, extraFlows = []) {
     files: on.includes('notes') ? g.files : g.files.map(({ note, ...f }) => f),
   };
   if (!on.includes('recent')) { delete out.recent; delete out.delta; } // fp2: the delta is recent work too
-  // fp2: a change plan is a note to the team, so no copy carries one, nor what the delta says about one
-  delete out.plans;
-  if (out.delta) { const { plan, unplanned, untouched, ...rest } = out.delta; out.delta = rest; }
   if (!on.includes('health')) delete out.health;
   // dismissals made since the last build travel with the copy (the page applies them; no reasons, which are notes to self)
   else if (out.health) { const list = readDismissed().map(({ reason, ...d }) => d); if (list.length) out.health = { ...out.health, dismissed: list }; else delete out.health.dismissed; }
-  const json = scriptJson(out);
+  const json = scriptJson(withoutPlans(out)); // fp2: a change plan is a note to the team, so no copy carries one
   const slug = String(g.project?.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'floorplan';
   // a copy to share talks to nothing: only its own scripts run (by hash), and it can't send anything anywhere
   return { html: withPolicy(html.slice(0, a + DATA_START.length) + json + html.slice(b), 'export'), name: `${slug}-map.html`, include: on, plan: !!g.meta?.blueprint };

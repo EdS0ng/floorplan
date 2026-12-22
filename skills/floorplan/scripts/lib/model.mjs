@@ -77,8 +77,9 @@ export function applyLaneKinds(nodes, lanes) {
 /**
  * Reads the model from architecture.json. Returns { on, lanes, declared, errors, kindPending, levels, roles }.
  * When the map declares lanes, nodes with a lane and no kind get the lane's kind (in place).
- * `kindPending` holds the nodes that name a lane and still have no kind, because the lane is unknown or
- * wrong. That is reported where the lane is, so build.mjs does not also report a missing kind for them.
+ * `kindPending` holds the nodes that still have no kind: their lane is unknown or wrong, or they have none.
+ * checkModel (or readLanes) reports that as a matter of the lane, so build.mjs does not also report a missing
+ * kind for them. When no lane is declared at all there is none to offer, and build.mjs reports the kind.
  * `levels` and `roles` are filled by checkModel.
  */
 export function prepareModel(arch, opts = {}) {
@@ -86,7 +87,7 @@ export function prepareModel(arch, opts = {}) {
   if (!model.on) return model;
   Object.assign(model, readLanes(arch.lanes, opts));
   applyLaneKinds(arch.nodes, model.lanes);
-  for (const n of Array.isArray(arch.nodes) ? arch.nodes : []) if (n && typeof n === 'object' && n.kind === undefined && n.lane !== undefined) model.kindPending.add(n);
+  for (const n of Array.isArray(arch.nodes) ? arch.nodes : []) if (n && typeof n === 'object' && n.kind === undefined && (n.lane !== undefined || model.declared.size)) model.kindPending.add(n);
   return model;
 }
 
@@ -153,7 +154,7 @@ export function effectiveRoles(nodes) {
  * Checks lane, role and level on every node. Returns { errors, warnings } and fills model.levels and
  * model.roles. On a map without lanes the only check is that no node uses the three fields.
  */
-export function checkModel(model, nodes, { didYouMean = () => '' } = {}) {
+export function checkModel(model, nodes, { nodeKinds = [], didYouMean = () => '' } = {}) {
   const errors = [], warnings = [];
   const list = (Array.isArray(nodes) ? nodes : []).map((n, i) => [n, `nodes[${i}] ("${n?.id}")`]).filter(([n]) => isNode(n));
   if (!model.on) {
@@ -179,7 +180,11 @@ export function checkModel(model, nodes, { didYouMean = () => '' } = {}) {
     if (laneIds.length) {
       if (n.lane !== undefined && !model.declared.has(n.lane)) errors.push(`${where}.lane "${n.lane}" must be one of the declared lanes: ${laneIds.join(', ')}${didYouMean(String(n.lane), laneIds)}`);
       const ownsFiles = Array.isArray(n.paths) && n.paths.length > 0;
-      if (n.lane === undefined && ownsFiles && !hasChildren.has(n.id) && roles.get(n.id) !== 'tooling') errors.push(`${where} owns files and has no smaller parts, so it needs a lane: one of ${laneIds.join(', ')}. (A node with the role "tooling" needs none.)`);
+      const needsLane = n.lane === undefined && ownsFiles && !hasChildren.has(n.id) && roles.get(n.id) !== 'tooling';
+      // neither a lane nor a kind is one mistake, and the lane is the usual way to put it right
+      const noKind = n.lane === undefined && n.kind === undefined;
+      if (needsLane) errors.push(`${where} owns files and has no smaller parts, so it needs a lane: one of ${laneIds.join(', ')}. (A node with the role "tooling" needs none.)${noKind ? ' The lane also supplies its kind: it has none of its own.' : ''}`);
+      else if (noKind) errors.push(`${where} has no lane and no kind. Give it a lane (one of ${laneIds.join(', ')}), which supplies its kind, or a kind of its own (one of ${nodeKinds.join(', ')}).`);
     }
     if (n.role !== undefined && !ROLES.includes(n.role)) errors.push(`${where}.role "${n.role}" must be one of ${ROLES.join(', ')}${didYouMean(String(n.role), ROLES)}`);
     if (n.level !== undefined && !LEVELS.includes(n.level)) errors.push(`${where}.level "${n.level}" must be one of ${LEVELS.join(', ')}${didYouMean(String(n.level), LEVELS)}`);

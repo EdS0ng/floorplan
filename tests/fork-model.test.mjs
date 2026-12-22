@@ -97,13 +97,43 @@ test('a node whose lane cannot give it a kind is left for the lane error to repo
     { id: 'orders', label: 'Orders' },
   ] };
   const model = prepareModel(arch, OPTS);
-  assert.deepEqual([...model.kindPending].map((n) => n.id), ['till', 'mail'], 'not the node with its own kind, and not the node with no lane');
+  assert.deepEqual([...model.kindPending].map((n) => n.id), ['till', 'mail', 'orders'], 'not the node with its own kind');
   // each of them has its mistake named: the lane that is wrong, or the lane nobody declared
   assert.deepEqual([...model.errors, ...checkModel(model, arch.nodes, OPTS).errors], [
     'lanes[3] ("jobs").kind "wroker" must be one of ui, service, worker, library, feature, data, config, test, script, infra — did you mean "worker"?',
     'nodes[1] ("till").lane "kiosk" must be one of the declared lanes: web, server, common, jobs',
     'nodes[3] ("prices").lane "kiosk" must be one of the declared lanes: web, server, common, jobs',
+    `nodes[4] ("orders") has no lane and no kind. Give it a lane (one of web, server, common, jobs), which supplies its kind, or a kind of its own (one of ${KINDS.join(', ')}).`,
   ]);
+});
+
+test('a node with neither a lane nor a kind gets one error, about the lane, on a map with lanes', () => {
+  const nodes = () => [
+    { id: 'shop', label: 'Shop', kind: 'service' },
+    { id: 'shop.cart', parent: 'shop', label: 'Cart', paths: ['web/cart/**'] },
+    { id: 'shop.orders', parent: 'shop', label: 'Orders' },
+    { id: 'tools', label: 'Tools', role: 'tooling', paths: ['scripts/**'] },
+  ];
+  const either = (id, i) => `nodes[${i}] ("${id}") has no lane and no kind. Give it a lane (one of web, server, common), which supplies its kind, or a kind of its own (one of ${KINDS.join(', ')}).`;
+  const leaf = 'nodes[1] ("shop.cart") owns files and has no smaller parts, so it needs a lane: one of web, server, common. (A node with the role "tooling" needs none.) The lane also supplies its kind: it has none of its own.';
+  assert.deepEqual(check(nodes()).errors, [leaf, either('shop.orders', 2), either('tools', 3)]);
+  // through the build: the same errors, and none that says kind "undefined"
+  const root = makeProject({ 'web/cart/a.js': 'export const a = 1;\n', 'scripts/b.js': 'export const b = 1;\n' }, { arch: { project: { name: 'Shop' }, lanes: LANES, nodes: nodes() } });
+  const errors = (change) => {
+    const file = path.join(root, 'floorplan', 'architecture.json');
+    if (change) { const a = readJson(file); change(a); writeJson(file, a); }
+    try { return JSON.parse(run('build.mjs', root, '--check', '--json')).errors; } catch (e) { return JSON.parse(e.stdout).errors; }
+  };
+  try {
+    run('scan.mjs', root);
+    assert.deepEqual(errors(), [leaf, either('shop.orders', 2), either('tools', 3)]);
+    // a kind that is wrong is still named as upstream names it
+    assert.ok(errors((a) => { a.nodes[2].kind = 'servce'; }).includes('nodes[2] ("shop.orders").kind "servce" must be one of ' + KINDS.join(', ') + ' — did you mean "service"?'));
+    // without lanes, upstream's message; with a "lanes" list that holds none, there is no lane to offer
+    const upstream = 'nodes[1] ("shop.cart").kind "undefined" must be one of ' + KINDS.join(', ');
+    assert.ok(errors((a) => { a.lanes = []; }).includes(upstream));
+    assert.ok(errors((a) => { delete a.lanes; delete a.nodes[3].role; }).includes(upstream));
+  } finally { cleanup(root); }
 });
 
 // ---------- levels ----------
@@ -441,10 +471,10 @@ test('a map with lanes: a wrong "lanes" list is one error, not one for every nod
   try {
     run('scan.mjs', root);
     assert.deepEqual(failedBuild(root).result.errors, ['lanes must be a non-empty array of { id, label, kind }']);
-    // a node with neither a kind nor a lane is still asked for its kind
+    // a node with neither a kind nor a lane is one error too, and it names both
     const arch = { ...CORNER_ARCH, nodes: CORNER_ARCH.nodes.map((n) => n.id === 'shop.kit' ? { ...n, kind: undefined } : n) };
     writeJson(path.join(root, 'floorplan', 'architecture.json'), arch);
-    assert.deepEqual(failedBuild(root).result.errors, ['nodes[8] ("shop.kit").kind "undefined" must be one of ui, service, worker, library, feature, data, config, test, script, infra, external']);
+    assert.deepEqual(failedBuild(root).result.errors, ['nodes[8] ("shop.kit") has no lane and no kind. Give it a lane (one of web, server, common), which supplies its kind, or a kind of its own (one of ui, service, worker, library, feature, data, config, test, script, infra, external).']);
   } finally { cleanup(root); }
 });
 

@@ -10,7 +10,8 @@
 // gitModeOf(dir)              — the mode of the map in a folder, read from the architecture.json there.
 // keepAuthored(dir, git)      — writes the folder's .gitignore for "authored", and returns a warning when git
 //                               tracks a file there that isn't an authored one. common.mjs's keepOutOfGit calls it.
-// isUnbuiltClone(dir)         — true for a map kept in git that was never built in this copy, as in a fresh clone.
+// lostKey(dir, git)           — a warning when the map is kept in git and its "git" key is gone, or null.
+// isUnbuiltClone(dir, git)    — true for a map kept in git that was never built in this copy, as in a fresh clone.
 // outsideMap(repoDir, dir)    — git arguments that leave the map folder out of a repo's status, diff or log.
 //
 // This file imports nothing from common.mjs, because common.mjs imports this file.
@@ -32,7 +33,8 @@ export const AUTHORED_DIRS = ['descriptions', 'plans'];
  */
 export const AUTHORED_IGNORE = [
   '# Floorplan keeps the files people write in this folder in git, and ignores the ones it generates.',
-  '# That is "git": "authored" in architecture.json: take that line out to keep the whole folder out of git.',
+  '# That is "git": "authored" in architecture.json. To stop, take that line out, run git rm -r --cached on this folder,',
+  '# and build again.',
   '# The build rewrites this file.',
   '*',
   '!/.gitignore',
@@ -69,7 +71,29 @@ export function gitModeOf(dir) {
   let arch;
   try { arch = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch {}
   if (isObj(arch) && !gitModeError(arch)) return gitMode(arch);
-  try { return /^!\/architecture\.json\r?$/m.test(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8')) ? 'authored' : null; } catch { return null; }
+  try { return letsAuthoredIn(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8')) ? 'authored' : null; } catch { return null; }
+}
+/** True for the text of a .gitignore that "authored" mode wrote, in this version or another. */
+const letsAuthoredIn = (text) => /^!\/architecture\.json\r?$/m.test(text);
+
+/**
+ * True when git itself holds the map folder's .gitignore in its "authored" form. Someone added that file on
+ * purpose, so the map is kept in git whatever architecture.json says just now. It reads git's index, not the file
+ * on disk: `git rm -r --cached` on the folder is then all it takes to leave the mode. A default map committed by
+ * hand doesn't count, because its .gitignore (committed or not) is the one that ignores everything.
+ */
+const keptInGit = (dir, git) => letsAuthoredIn(git(['show', ':./.gitignore']) || '');
+
+/**
+ * keepOutOfGit's check before it puts the default .gitignore back. A map kept in git whose architecture.json has no
+ * "git" key has most likely lost it, when the file was written again without it: the default .gitignore, and the
+ * default advice to untrack the folder, would take the team's map out of git. Returns the warning to give, and the
+ * folder is left as it is; or null for any other map. `git` is keepAuthored's.
+ */
+export function lostKey(dir, git) {
+  if (!keptInGit(dir, git)) return null;
+  const rel = path.basename(dir);
+  return `${rel}/ is kept in git, but "git": "authored" is missing from architecture.json. The folder was left in tracked mode: its .gitignore was not changed. Put the key back at the top level of architecture.json. To stop keeping the map in git on purpose, leave the key out, run: git rm -r --cached ${rel}  (this keeps the files on disk), then build again`;
 }
 
 /** True for a path (relative to the map folder, forward slashes) that "authored" mode leaves for git. */
@@ -103,9 +127,10 @@ export function keepAuthored(dir, git) {
 /**
  * True for a map kept in git that was never built in this copy, which is what a fresh clone holds: its
  * architecture.json says "authored", and there is no graph.json yet. A folder with a plan.json is a blueprint
- * that was started, which plan.mjs draws, so it doesn't count.
+ * that was started, which plan.mjs draws, so it doesn't count. With `git` (keepAuthored's), a clone whose
+ * architecture.json lost its "git" key counts too: its file is still the team's, not one to write again.
  */
-export const isUnbuiltClone = (dir) => !fs.existsSync(path.join(dir, 'graph.json')) && !fs.existsSync(path.join(dir, 'plan.json')) && gitModeOf(dir) === 'authored';
+export const isUnbuiltClone = (dir, git = () => null) => fs.existsSync(path.join(dir, 'architecture.json')) && !fs.existsSync(path.join(dir, 'graph.json')) && !fs.existsSync(path.join(dir, 'plan.json')) && (gitModeOf(dir) === 'authored' || keptInGit(dir, git));
 
 /**
  * Arguments to end a `git status`, `git diff` or `git log` with, so the map folder's own files don't count as

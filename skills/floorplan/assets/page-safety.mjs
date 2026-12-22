@@ -28,6 +28,17 @@ export function scriptCode(src) {
   return String(src).replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '\\x3C!--');
 }
 
+/**
+ * fp2: a map's graph without its change plans, for a copy that leaves this computer: a plan is a note to the team,
+ * and so is what the delta says about one. serve.mjs (Export) and build.mjs (--artifact) both use this, so the two
+ * copies can't drift apart. Returns a new graph and leaves the one it is given alone.
+ */
+export function withoutPlans({ plans, ...graph }) {
+  if (!graph.delta) return graph;
+  const { plan, unplanned, untouched, ...delta } = graph.delta;
+  return { ...graph, delta };
+}
+
 const isEnd = (c) => c === undefined || /[\t\n\f\r />]/.test(c);
 /**
  * The inline <script> blocks of a page, as the browser's HTML parser finds them (including the "escaped"

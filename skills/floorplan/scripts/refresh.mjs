@@ -14,9 +14,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { compileGlob, globProblem, parseArgs, mapDir, unattendedMode, printJson, readJsonFile } from './lib/common.mjs';
+import { compileGlob, globProblem, parseArgs, mapDir, unattendedMode, printJson, readJsonFile, git } from './lib/common.mjs'; // fp2: git
 import { isUnbuiltClone } from './lib/tracked.mjs'; // fp2
 import { testLines } from './lib/tests.mjs'; // fp2
+import { maskSecrets } from './lib/health.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -31,7 +32,7 @@ const archFile = path.join(outDir, 'architecture.json');
 // first map would write the committed architecture.json again. `fresh` keeps that scan and build, which steps 1
 // and 5 use instead of running theirs. A scan or build that fails is reported the way those steps report it.
 let fresh = null;
-if (isUnbuiltClone(outDir)) {
+if (isUnbuiltClone(outDir, (a) => git(outDir, a))) {
   const runJson = (script) => {
     let out = '', ok = true;
     try { out = execFileSync(process.execPath, [path.join(HERE, script), root, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }); }
@@ -173,6 +174,10 @@ for (const k of goneRoutes) {
 const descDir = path.join(outDir, 'descriptions');
 let carried = 0, pruned = 0, flagged = 0, routeCarried = 0, routePruned = 0;
 const digestSet = new Set(digestChanged);
+// fp2: a description that isn't the one the last map here carried was written after that map, so it is about newer
+// code than the map knew: on a map kept in git, a teammate's, that came with a pull. Asking to review it again would
+// do that in every clone. The map carries the text trimmed and with secrets masked (build.mjs), so compare it that way.
+const rewritten = (p, v) => typeof v?.description === 'string' && !!v.description.trim() && maskSecrets(v.description).trim() !== before.get(p).d;
 if (fs.existsSync(descDir)) {
   for (const name of fs.readdirSync(descDir).filter((n) => n.endsWith('.json'))) {
     const fp = path.join(descDir, name);
@@ -186,10 +191,10 @@ if (fs.existsSync(descDir)) {
     for (const [p, v] of Object.entries(d.files || {})) {
       if (renames.has(p)) {
         const np = renames.get(p);
-        filesOut[np] = now.get(np).sig !== before.get(p).sig ? { ...v, review: `moved from ${p}; ${changeNote(np, p)}` } : v;
+        filesOut[np] = now.get(np).sig !== before.get(p).sig && !rewritten(p, v) ? { ...v, review: `moved from ${p}; ${changeNote(np, p)}` } : v;
         carried++; changed = true;
       } else if (deleted.includes(p)) { pruned++; changed = true; }
-      else if (digestSet.has(p) && v.description) { filesOut[p] = { ...v, review: changeNote(p) }; flagged++; changed = true; }
+      else if (digestSet.has(p) && v.description && !rewritten(p, v)) { filesOut[p] = { ...v, review: changeNote(p) }; flagged++; changed = true; }
       else filesOut[p] = v;
     }
     const routesOut = {};

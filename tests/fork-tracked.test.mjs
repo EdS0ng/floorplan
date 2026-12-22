@@ -18,7 +18,8 @@ const WORKFLOW = readJson(path.join(SKILL, 'workflow.json'));
 const DEFAULT_IGNORE = '# Floorplan keeps its map out of git: this ignores everything in this folder, this file included.\n*\n';
 const TRACKED_IGNORE = [
   '# Floorplan keeps the files people write in this folder in git, and ignores the ones it generates.',
-  '# That is "git": "authored" in architecture.json: take that line out to keep the whole folder out of git.',
+  '# That is "git": "authored" in architecture.json. To stop, take that line out, run git rm -r --cached on this folder,',
+  '# and build again.',
   '# The build rewrites this file.',
   '*',
   '!/.gitignore',
@@ -31,6 +32,7 @@ const TRACKED_IGNORE = [
   '!/plans/*.json',
   '',
 ].join('\n');
+const MISSING_KEY = 'floorplan/ is kept in git, but "git": "authored" is missing from architecture.json. The folder was left in tracked mode: its .gitignore was not changed. Put the key back at the top level of architecture.json. To stop keeping the map in git on purpose, leave the key out, run: git rm -r --cached floorplan  (this keeps the files on disk), then build again';
 const DEFAULT_LINE = 'GIT  floorplan/ is kept out of git (it ignores itself)';
 const TRACKED_LINE = 'GIT  floorplan/ leaves its authored files for git to track ("git": "authored"): architecture.json, custom-flows.json, health-dismissed.json, descriptions/ and plans/. The generated files stay ignored';
 
@@ -391,6 +393,66 @@ test('a fresh clone whose architecture.json no longer builds is asked to fix it,
   } finally { cleanup(origin); if (clone) cleanup(clone); }
 });
 
+// ---------- descriptions a teammate wrote ----------
+test('after a pull, a description a teammate already rewrote is not flagged again; one nobody touched is', () => {
+  const origin = mappedSeedSwap('authored');
+  let mate;
+  try {
+    writeJson(path.join(origin, 'floorplan', 'descriptions', 'server.json'), { files: { 'server/index.js': { name: 'Server', description: 'Starts the server.' }, 'server/routes/packets.js': { name: 'Packets', description: 'Lists packets.' } }, routes: { 'GET /api/packets': { name: 'List packets', description: 'Every packet on offer.' } } });
+    build(origin);
+    commitAll(origin, 'Add the map');
+    mate = cloneOf(origin);
+    run('refresh.mjs', mate);
+
+    // two files get a new export; only one of them gets its description rewritten
+    fs.appendFileSync(path.join(mate, 'web', 'app.js'), 'export const stop = () => null;\n');
+    fs.appendFileSync(path.join(mate, 'web', 'api.js'), 'export const countPackets = () => 0;\n');
+    const site = path.join(mate, 'floorplan', 'descriptions', 'site.json');
+    const d = readJson(site);
+    d.files['web/app.js'].description = 'Lists the packets on offer, and closes the page.';
+    fs.writeFileSync(site, JSON.stringify(d, null, 2) + '\n');
+    commitAll(mate, 'Let people close the page');
+    git(origin, 'pull', '-q', mate, 'main');
+
+    const r = JSON.parse(run('refresh.mjs', origin, '--json'));
+    assert.equal(r.changes.files.digestChanged, 2);
+    assert.equal(r.changes.descriptions.flagged, 1);
+    const after = readJson(path.join(origin, 'floorplan', 'descriptions', 'site.json')).files;
+    assert.deepEqual(after['web/app.js'], d.files['web/app.js'], 'written after this copy\'s last map, so it is about the new code');
+    assert.equal(after['web/api.js'].review, 'new exports: countPackets');
+
+    // once every changed file has its new description, a pull leaves the tracked files alone and asks for nothing
+    git(origin, 'checkout', '-q', '--', 'floorplan');
+    build(origin);
+    fs.appendFileSync(path.join(mate, 'web', 'app.js'), 'export const again = () => null;\n');
+    d.files['web/app.js'].description = 'Lists the packets on offer, closes the page and opens it again.';
+    fs.writeFileSync(site, JSON.stringify(d, null, 2) + '\n');
+    commitAll(mate, 'Let people open the page again');
+    git(origin, 'pull', '-q', mate, 'main');
+    const clean = JSON.parse(run('refresh.mjs', origin, '--json'));
+    assert.equal(clean.changes.files.digestChanged, 1);
+    assert.equal(clean.changes.descriptions.flagged, 0);
+    assert.deepEqual(changes(origin), []);
+    assert.ok(!clean.next.some((n) => n.code === 'describe'), JSON.stringify(clean.next));
+    assert.equal(readGraph(origin).files.find((f) => f.p === 'web/app.js').d, d.files['web/app.js'].description);
+  } finally { cleanup(origin); if (mate) cleanup(mate); }
+});
+
+test('a description that holds a masked secret, or spaces around it, still counts as the one the map carried', () => {
+  const root = mappedSeedSwap('authored');
+  const site = path.join(root, 'floorplan', 'descriptions', 'site.json');
+  const token = ['ghp', '16C7e42F292c6912E7710c838347Ae178B4a'].join('_');
+  try {
+    const d = readJson(site);
+    d.files['web/app.js'].description = `  Signs in with ${token}.  `;
+    writeJson(site, d);
+    build(root);
+    assert.ok(!readGraph(root).files.find((f) => f.p === 'web/app.js').d.includes(token), 'the map masks it');
+    fs.appendFileSync(path.join(root, 'web', 'app.js'), 'export const stop = () => null;\n');
+    assert.equal(JSON.parse(run('refresh.mjs', root, '--json')).changes.descriptions.flagged, 1);
+  } finally { cleanup(root); }
+});
+
 // ---------- switching ----------
 test('a map switched to "authored" and back gets the right .gitignore each time', () => {
   const root = seedSwap();
@@ -406,17 +468,57 @@ test('a map switched to "authored" and back gets the right .gitignore each time'
     commitAll(root, 'Keep the map in git');
     assert.equal(buildJson(root).notes.git, null);
 
-    // back to the default: the folder ignores itself again, and the build says what is still tracked
+    // back to the default takes two steps: the key goes, and git stops tracking the folder
     setArch(root, (a) => { delete a.git; });
-    const back = buildJson(root);
-    assert.equal(ignoreFile(root), DEFAULT_IGNORE);
-    assert.equal(back.notes.git, '2 file(s) in floorplan/ were committed to git before; they stay tracked until you run: git rm -r --cached floorplan  (this keeps the files on disk)');
-    assert.deepEqual(back.notes, { claudeLocalMd: null, git: back.notes.git });
-    assert.equal(gitLine(back.report), `GIT  ! ${back.notes.git}`);
+    assert.equal(buildJson(root).notes.git, MISSING_KEY, 'the key alone could have been lost by accident');
+    assert.equal(ignoreFile(root), TRACKED_IGNORE);
     git(root, 'rm', '-r', '-q', '--cached', 'floorplan');
     assert.equal(gitLine(build(root)), DEFAULT_LINE);
+    assert.equal(ignoreFile(root), DEFAULT_IGNORE);
+    assert.deepEqual(changes(root).filter((l) => l.startsWith('??')), [], 'and the folder ignores itself again');
     assert.ok(fs.existsSync(archFile(root)), 'the files stayed on disk');
     assert.deepEqual(trackedInMap(root), []);
+  } finally { cleanup(root); }
+});
+
+test('a committed map that lost its "git" key stays in tracked mode, with a warning that names the key', () => {
+  const root = mappedSeedSwap('authored');
+  let clone;
+  try {
+    commitAll(root, 'Add the map');
+    // architecture.json written again from nothing, without the key
+    writeJson(archFile(root), ARCH);
+    run('scan.mjs', root);
+    assert.equal(ignoreFile(root), TRACKED_IGNORE, 'the scan leaves the .gitignore alone');
+    const b = buildJson(root);
+    assert.equal(b.ok, true);
+    assert.deepEqual(b.notes, { claudeLocalMd: null, git: MISSING_KEY });
+    assert.equal(gitLine(b.report), `GIT  ! ${MISSING_KEY}`);
+    assert.equal(ignoreFile(root), TRACKED_IGNORE);
+    assert.deepEqual(changes(root), [' M floorplan/architecture.json'], 'and new authored files would still show');
+    assert.equal(rule(root, 'descriptions/server.json'), '!/descriptions/*.json');
+
+    // committed like that, a fresh clone is still a map to refresh, not a first map to write
+    commitAll(root, 'Rework the map');
+    clone = cloneOf(root);
+    assert.equal(status(clone).state, 'map');
+    assert.equal(exec('refresh.mjs', clone, ['--json'], UNATTENDED).json.build.notes.git, MISSING_KEY);
+    assert.deepEqual(changes(clone), []);
+
+    // with the key back, there is nothing to say
+    setArch(root, (a) => { a.git = 'authored'; });
+    assert.equal(gitLine(build(root)), TRACKED_LINE);
+  } finally { cleanup(root); if (clone) cleanup(clone); }
+});
+
+test('a whole default map folder committed by hand, its .gitignore too, still gets the upstream warning', () => {
+  const root = seedSwap();
+  try {
+    scanAndBuild(root);
+    git(root, 'add', '-f', 'floorplan/.gitignore', 'floorplan/architecture.json');
+    git(root, 'commit', '-q', '-m', 'Commit the map by hand');
+    assert.equal(buildJson(root).notes.git, '2 file(s) in floorplan/ were committed to git before; they stay tracked until you run: git rm -r --cached floorplan  (this keeps the files on disk)');
+    assert.equal(ignoreFile(root), DEFAULT_IGNORE);
   } finally { cleanup(root); }
 });
 

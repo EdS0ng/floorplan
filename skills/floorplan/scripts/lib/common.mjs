@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process'; // fp2: spawn
-import { gitModeOf, keepAuthored } from './tracked.mjs'; // fp2
+import { gitModeOf, keepAuthored, lostKey } from './tracked.mjs'; // fp2
 
 export const toPosix = (p) => p.replace(/\\/g, '/');
 export const rel = (from, to) => toPosix(path.relative(from, to)) || '.';
@@ -142,6 +142,8 @@ export function keepOutOfGit(dir, mode = gitModeOf(dir)) {
   // fp2: a map whose architecture.json says "git": "authored" keeps its authored files in git (lib/tracked.mjs).
   // `mode` is "authored" or null; a caller that leaves it out gets the mode of the map in `dir`.
   if (mode === 'authored') return keepAuthored(dir, (args) => git(dir, args));
+  const lost = lostKey(dir, (args) => git(dir, args)); // kept in git, and the key is gone: say so, and change nothing
+  if (lost) return lost;
   const gi = path.join(dir, '.gitignore');
   const want = '# Floorplan keeps its map out of git: this ignores everything in this folder, this file included.\n*\n';
   fs.mkdirSync(dir, { recursive: true });
@@ -479,7 +481,9 @@ export function readJsonLoose(file) {
 }
 
 // flags that never take a value, so `--json <root>` still reads <root> as the codebase root
-const SWITCHES = new Set(['json', 'unattended', 'graph-only', 'no-build']); // fp2: graph-only (build.mjs), no-build (delta.mjs)
+// fp2: every flag the scripts read as only on or off, so none of them takes the folder after it for its value
+export const SWITCHES = new Set(['json', 'unattended', 'check', 'artifact', 'claude-md', 'no-claude-md', 'graph-only', // build.mjs
+  'all', 'from-code', 'include-worktrees', 'no-build', 'no-open']); // describe, refresh, scan, delta and open.mjs
 
 export function parseArgs(argv, defaults = {}) {
   const out = { _: [], ...defaults };

@@ -14,7 +14,7 @@ import { compileGlob, globProblem, parseArgs, fmtNum, mapDir, keepOutOfGit, toPo
 import { gitMode, gitModeError, AUTHORED_NOTE } from './lib/tracked.mjs'; // fp2
 import { fallbackFileName, fallbackRouteName, routeKey, jargonIn } from './lib/names.mjs';
 import { buildHealth, withDismissed, dismissalFor, maskSecrets } from './lib/health.mjs';
-import { scriptJson, scriptCode, withPolicy, editorTemplate } from '../assets/page-safety.mjs';
+import { scriptJson, scriptCode, withPolicy, editorTemplate, withoutPlans } from '../assets/page-safety.mjs'; // fp2: withoutPlans
 import { buildPlanHealth } from './lib/blueprint.mjs';
 import { buildScreens } from './lib/screens.mjs';
 import { writeClaudeMd } from './lib/claudemd.mjs';
@@ -183,7 +183,7 @@ nodes.forEach((n, i) => {
   if (byId.has(n.id)) err(`${where}.id duplicates an earlier node`);
   byId.set(n.id, n);
   if (!isStr(n.label)) err(`${where}.label is required`);
-  // fp2: kindPending, a node whose lane could not give it a kind is reported where the lane is
+  // fp2: kindPending, a node with no kind, on a map with lanes, is reported where its lane is (checkModel)
   if (!NODE_KINDS.includes(n.kind) && !model.kindPending.has(n)) err(`${where}.kind "${n.kind}" must be one of ${NODE_KINDS.join(', ')}${didYouMean(String(n.kind), NODE_KINDS)}`);
   for (const k of ['paths', 'exclude', 'packages', 'hosts', 'tags']) if (n[k] !== undefined && !isStrArr(n[k])) err(`${where}.${k} must be an array of strings`);
   if (n.kind === 'external' && n.paths?.length) warn(`${where} is external but has paths; external nodes normally own no files`);
@@ -206,7 +206,7 @@ const depth = (id, seen = new Set()) => {
 };
 ids.forEach((id) => depth(id));
 // fp2: lane, role and level on each node, now that ids and parents are known
-{ const m = checkModel(model, nodes, { didYouMean }); m.errors.forEach(err); m.warnings.forEach(warn); }
+{ const m = checkModel(model, nodes, { nodeKinds: NODE_KINDS, didYouMean }); m.errors.forEach(err); m.warnings.forEach(warn); }
 
 // ---------- files ----------
 const filesAll = scan.files;
@@ -698,7 +698,7 @@ fs.writeFileSync(path.join(outDir, 'index.html'), html);
 // --artifact: a copy to publish to the Claude app, without this machine's absolute path (editor links)
 // (and without the reasons on dismissed health issues, which are notes to self)
 const sharedHealth = graph.health?.dismissed ? { ...graph.health, dismissed: graph.health.dismissed.map(({ reason, ...d }) => d) } : graph.health;
-if (args.artifact) fs.writeFileSync(path.join(outDir, 'artifact.html'), page({ ...graph, ...(sharedHealth ? { health: sharedHealth } : {}), meta: { ...graph.meta, root: null, agent: 'claude' } }));
+if (args.artifact) fs.writeFileSync(path.join(outDir, 'artifact.html'), page({ ...withoutPlans(graph), ...(sharedHealth ? { health: sharedHealth } : {}), meta: { ...graph.meta, root: null, agent: 'claude' } })); // fp2: withoutPlans, as Export does
 // Self-contained helpers next to the map: ask questions through the Claude Code CLI or Codex (serve.mjs)
 // and the graph lookups it hands to them (query.mjs). They need only Node, not this skill.
 fs.writeFileSync(path.join(outDir, 'query.mjs'), `${graphQuery}

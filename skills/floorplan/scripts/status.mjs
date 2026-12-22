@@ -24,7 +24,7 @@ try {
   // fp2: a map kept in git ("git": "authored") that was never built in this copy, as in a fresh clone, is a map to
   // refresh, not an "unbuilt" one: refresh.mjs scans and builds it first, where a first map would write the
   // committed architecture.json again. `built: false` tells it from a map that has a graph.json.
-  if (isUnbuiltClone(dir)) {
+  if (isUnbuiltClone(dir, (a) => git(dir, a))) {
     Object.assign(data, { state: 'map', built: false });
     lines.push('map kept in git, not built in this copy yet (a fresh clone, for example): architecture.json is here, graph.json is not.');
     lines.push('A map exists: run refresh.mjs, which scans and builds it first, rather than starting over. Leave architecture.json as it is.');

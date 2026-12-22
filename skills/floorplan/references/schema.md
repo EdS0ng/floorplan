@@ -23,7 +23,7 @@ Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#
 | `ignore` | string[] | no | globs for files to leave off the board entirely (generated code, vendored libs, fixtures) |
 | `editor` | string | no | the editor **Open in editor** opens. Default VS Code. A name (`vscode`, `vscode-insiders`, `vscodium`, `cursor`, `windsurf`, `zed`, `idea`, `phpstorm`) or a link with `{path}`, `{line}` and `{column}` in an editor's own scheme, like `"zed://file/{path}:{line}"`. Set it only when the user says which editor they use |
 
-Keep every key you find when you change an existing file. Leaving `git` out puts the whole folder back out of git at the next build, which doesn't count that as an error.
+Keep every key you find when you change an existing file. Leaving `git` out of a map that is kept in git gets a warning at the next build ([git](#git)).
 
 ## git
 
@@ -31,6 +31,8 @@ Keep every key you find when you change an existing file. Leaving `git` out puts
 
 - `"authored"` is the only value. Anything else is a build error: `git "all" must be "authored" (keep the files people write in git), or left out to keep the whole map folder out of git`.
 - Without the key, the folder ignores itself and nothing in it reaches git.
+- A map that is already in git stays there when the key goes missing. The build changes nothing in the folder's `.gitignore`, and its `GIT` line warns that the key is missing. Put the key back.
+- To take a map out of git on purpose, do both: take the key out, and run `git rm -r --cached floorplan`. Then build again, and the folder ignores itself. Your files stay on disk. Once you commit that, git removes them from other clones at their next pull.
 - It works with or without `lanes`.
 - Leave it out of a blueprint: `plan.json` isn't one of the files git keeps, and the map can't be drawn without it.
 
