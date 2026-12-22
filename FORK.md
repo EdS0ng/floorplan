@@ -4,24 +4,114 @@
 
 This is a fork of [haydenschmitty/floorplan](https://github.com/haydenschmitty/floorplan), based on Floorplan 0.11.0.
 
-Upstream's map follows the folders of a codebase. The fork is here to add a second way to cut the map: by system, then domain, then module.
+Upstream's map follows the folders of a codebase. The fork adds a second way to cut the map: by system, then domain, then module. It also shows what a plan or a code change does to that map, and can keep the map in git.
 
 ## What differs
 
-Nothing in the skill itself yet. The list below is the plan, not a status. Step 1.9 of the fork plan, the first tagged release, completes it and marks what shipped.
+Each feature has a switch. With every switch off, a map is cut, drawn and kept out of git the way upstream does it. Paths are under `skills/floorplan/` unless they start with `tests/`. `references/schema.md` documents every field.
 
-- Lanes: runtime columns such as client, service and shared, ordered from callers to callees.
-- Roles on nodes: product, shared, root and tooling.
-- Tests as an attribute of a module, not as nodes of their own.
-- Authored map files tracked in git.
-- Change deltas: what a code change does to the map.
-- Change plans: a proposed change drawn over the map.
-- Detection of the Pi agent.
+### The model: lanes, roles and levels
 
-In the tree today:
+`lanes` lists the places the code runs, such as client, server and shared, ordered from callers to callees. A module sits in one lane and takes its kind from it. A role says what a part is for: `product`, `shared`, `root` or `tooling`. The build works out each node's level (system, domain or module) from its parent. `graph.json` and `query.mjs` carry all three.
 
-- `FORK.md`, this file.
-- `tests/fork-elk.test.mjs`. It runs the vendored layout engine in Node, proves it can draw lane bands, and records the layout options that takes. The viewer work builds on that result.
+- Switch: `lanes` in `architecture.json`.
+- Files: `scripts/lib/model.mjs`, called from `scripts/build.mjs`; `assets/graph-query.js`; the fields in `workflow.json`. The guidance for writing such a map is in `SKILL.md`, `references/choosing-boundaries.md` and `references/schema.md`.
+- Tests: `tests/fork-model.test.mjs`, `tests/fork-guidance.test.mjs`.
+
+### Lane and role bands
+
+A board of modules is drawn in columns by lane. A board of domains or systems is drawn in columns by role.
+
+- Switch: `lanes`.
+- Files: `assets/model-ext.js` decides the bands; `assets/viewer.html` lays them out and draws them.
+- Tests: `tests/fork-bands.test.mjs`, `tests/fork-elk.test.mjs`. The second one runs the vendored layout engine in Node.
+
+### Tests as an attribute
+
+A test file is not a card. It belongs to a module, which shows how many tests it has. Links to and from test files are kept apart from the links the map draws.
+
+- Switch: `lanes`. `tests.patterns` in `architecture.json` adds to the built-in file name patterns.
+- Files: `scripts/lib/tests.mjs`, called from `scripts/build.mjs`; `assets/viewer.html`; `assets/graph-query.js`.
+- Tests: `tests/fork-tests-attr.test.mjs`.
+
+### Tracked authored files
+
+Git keeps the files people write: `architecture.json`, `custom-flows.json`, `health-dismissed.json`, and the JSON files in `descriptions/` and `plans/`. The generated files stay ignored. In a fresh clone, `refresh.mjs` builds the map from them. After a pull, it does not ask again for a description that a teammate already rewrote.
+
+- Switch: `"git": "authored"` in `architecture.json`. It works with or without `lanes`. Switching it off takes two steps, so a lost key can't untrack a team's map: see "git" in `references/schema.md`.
+- Files: `scripts/lib/tracked.mjs`, called from `scripts/lib/common.mjs`, `scripts/build.mjs`, `scripts/refresh.mjs`, `scripts/status.mjs` and `scripts/recent.mjs`.
+- Tests: `tests/fork-tracked.test.mjs`.
+
+### Change delta
+
+`delta.mjs` maps the code at a base commit, compares it with the map of the code now, and says how high the change reaches: system, domain, module or code. The next build draws the change as recent work.
+
+- Switch: running `scripts/delta.mjs` on a map with `lanes`.
+- Files: `scripts/delta.mjs`, `scripts/lib/delta.mjs`; `scripts/build.mjs` reads the result and has a `--graph-only` flag for the base map.
+- Tests: `tests/fork-delta.test.mjs`.
+
+### Change plans and the Changes board
+
+A change plan is a proposed change to the map, written down before the code. The Changes board draws it over the map, with planned parts and links dashed. `delta.mjs --plan <slug>` compares the finished change with its plan. A copy made to share (Export or `--artifact`) never holds a plan. This is not upstream's blueprint, which is `plan.json`.
+
+- Switch: a `plans/` folder in the map folder with at least one plan, on a map with `lanes`.
+- Files: `scripts/lib/plans.mjs`, `assets/ui/26-changes.js`; hooks in `assets/viewer.html`; `withoutPlans` in `assets/page-safety.mjs`.
+- Tests: `tests/fork-plans.test.mjs`.
+
+### Pi detection
+
+A map built from the Pi coding agent records `pi` as its agent, and the build leaves `CLAUDE.local.md` alone. Questions on the map run through the Claude Code CLI.
+
+- Switch: `AI_AGENT=pi` in the environment, which Pi sets. `--agent pi` does the same.
+- Files: one entry in `scripts/lib/agent.mjs`.
+- Tests: `tests/agents.test.mjs`.
+
+### Without a switch
+
+- On/off flags such as `--no-claude-md` or `--check` never take the argument after them as a value, so a folder can follow one (`scripts/lib/common.mjs`, `tests/fork-args.test.mjs`).
+- On any map, `refresh.mjs` does not flag a description that was rewritten after the last build.
+
+## Upstream files the fork edits
+
+From `git diff main --stat`. Files that only the fork has are not listed.
+
+| File | Why |
+|---|---|
+| `skills/floorplan/assets/viewer.html` | Bands, test counts, level, lane and role in words, and the hooks a change plan is drawn through. 66 changed lines |
+| `skills/floorplan/scripts/build.mjs` | Calls the fork's modules and puts what they return into `graph.json`, the report and the `--json` result. 71 changed lines |
+| `skills/floorplan/scripts/refresh.mjs` | Builds a fresh clone first; does not flag rewritten descriptions; passes the new report lines on |
+| `skills/floorplan/scripts/status.mjs` | Reports a fresh clone as a map; leaves the map folder out of the project's changes |
+| `skills/floorplan/scripts/recent.mjs` | Leaves the map folder out of the project's changes |
+| `skills/floorplan/scripts/lib/common.mjs` | The `.gitignore` for tracked mode, the on/off flags, and a helper that starts a script |
+| `skills/floorplan/scripts/lib/agent.mjs` | The Pi entry |
+| `skills/floorplan/assets/graph-query.js` | Level, lane, role, tests, delta and plans in the lookups |
+| `skills/floorplan/assets/page-safety.mjs` | `withoutPlans`, shared by the two kinds of copy |
+| `skills/floorplan/assets/serve.mjs` | Leaves plans out of an exported copy, and the delta unless recent work is included |
+| `skills/floorplan/workflow.json` | The new fields in the schemas, and the instructions for the architecture job |
+| `skills/floorplan/SKILL.md` | The steps for the model, tracked files, deltas and change plans |
+| `skills/floorplan/references/choosing-boundaries.md` | How to cut a map into systems, domains and modules |
+| `skills/floorplan/references/schema.md` | The new fields |
+| `skills/floorplan/references/blueprint.md` | One line: a blueprint leaves `git` out, and declares `lanes` early |
+| `docs/is-it-safe.md` | `delta.mjs` and `git worktree`. A test pins this list |
+| `tests/agents.test.mjs` | Pi cases |
+| `tests/supply-chain.test.mjs`, `tests/unattended.test.mjs` | Lists they pin: the scripts, and the node fields |
+
+`viewer.html` and `build.mjs` are the two to watch. Upstream changes them most, so they are where a merge is most likely to conflict. Together the fork's diff in them is 110 lines added and 27 removed.
+
+## Known limits
+
+- Nothing in the viewer has been checked in a browser by the fork's tests. They run its scripts in Node, without a real page. Look at the bands and the Changes board yourself after a change to them.
+- A delta needs a map with `lanes`, in a single git repo whose top folder is the root of the map.
+- A delta against a base commit that has no committed map is approximate. It cuts the old code with today's `architecture.json`.
+- A blueprint is not tracked in `authored` mode: git ignores its `plan.json`, so a clone can't draw it.
+- In tracked mode, `refresh.mjs` tells that a teammate reviewed a description by its new text. If they decided the old text still fits, other clones flag that entry once more.
+- Under Pi, the map's prompts still name Claude, because the Claude Code CLI answers them.
+- Upstream's `README.md` and `docs/` describe upstream's behaviour, and the fork does not update them, apart from the list in `docs/is-it-safe.md`. They differ from the fork on:
+  - Git tracking. They say that nothing in `floorplan/` is ever committed, and that a tracked file there is a leftover to untrack.
+  - Status states. A fresh clone of a tracked map is `map` with `built: false`.
+  - The build result. It can also hold `tests`, `plans` and `notes.gitMode`.
+  - The agent list. It also has `pi`.
+- `CHECKSUMS.txt` lists upstream's release, so checking an installed copy of the fork against it reports differences.
 
 ## Branches and tags
 
