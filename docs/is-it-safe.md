@@ -7,7 +7,7 @@ Plugins for Claude Code and Codex can run code on your computer, so it's worth a
 - **No hooks.** Hooks run code automatically on events in every session, which makes them a common hiding place. Floorplan has none.
 - **No MCP servers.** Floorplan has none, so it never starts a server that downloads its newest version with `npx`.
 - **No dependencies, no install scripts.** Nothing comes from npm, at install time or ever. Its `package.json` exists only to run the tests.
-- **Never downloads anything, and never runs code from the internet.** No `eval`, no loading code at run time, no encoded payloads.
+- **Never downloads anything, and never runs code from the internet.** No `eval` in its own code (a vendored file has two, [explained below](#four-things-worth-explaining)), no loading code at run time, no encoded payloads.
 - **Never changes your code.** It writes only its own `floorplan/` folder and, in Claude Code and only if you say yes, a marked section of `CLAUDE.local.md`. See [What's in your project](project-files.md).
 - **No analytics or tracking.**
 
@@ -44,7 +44,7 @@ In Claude Code, while the skill is in use, it pre-approves one kind of command: 
 
 `skills/floorplan/workflow.json` is data, not code: the same steps as SKILL.md, for people who run Floorplan from their own scripts or CI ([Running without an agent session](unattended.md)). Nothing in Floorplan reads it to decide what to run.
 
-### Three things worth explaining
+### Four things worth explaining
 
 - **`skills/floorplan/assets/vendor/elk.bundled.js`** is a 1.6 MB minified file: the layout engine that arranges the map. It's [elkjs](https://github.com/kieler/elkjs) 0.9.3, byte for byte the same as the official package on npm. Its SHA-256 is `b0745abd7f23cd91690a1587e377edbe19fd7233c783300290936720546216d4`. To check it yourself:
   ```bash
@@ -52,6 +52,7 @@ In Claude Code, while the skill is in use, it pre-approves one kind of command: 
   tar -xzf elkjs-0.9.3.tgz package/lib/elk.bundled.js
   ```
   Then compare `package/lib/elk.bundled.js` with Floorplan's copy, for example with `sha256sum` (macOS: `shasum -a 256`; Windows PowerShell: `Get-FileHash`).
+- **`skills/floorplan/assets/vendor/tree-sitter/`** holds a code parser: a loader and four `.wasm` files, which are compiled code. They come from three npm packages of the [tree-sitter](https://github.com/tree-sitter) project, byte for byte: `web-tree-sitter@0.27.3`, `tree-sitter-typescript@0.23.2` and `tree-sitter-python@0.25.0`. One file has a new name: the package's `web-tree-sitter.js` is `web-tree-sitter.mjs` here. `tests/supply-chain.test.mjs` lists the SHA-256 of each, and you can check them with `npm pack` in the same way. The loader contains two `eval` calls, for grammar files that carry JavaScript inside them. The three grammars here carry none, and `tests/fork-leaves-load.test.mjs` checks that. The loader can also fetch a file from the web, but only in a browser; in Node it reads from disk.<!-- fp2 4.0 -->
 - **One `new Function`** in `serve.mjs` loads the map's lookup code from `floorplan/query.mjs`, a file Floorplan's build wrote into your project. It never runs anything from the network.
 - **Health reads the middle part of tokens it finds** (it decodes them from base64) to tell what kind of token each is, so it can skip ones that are public by design. It never stores or shows the token itself.
 
@@ -64,7 +65,7 @@ In Claude Code, while the skill is in use, it pre-approves one kind of command: 
 - start a program not in the table above, or start one through a shell;
 - use `eval`, load code at run time, or hide a long encoded string in the code;
 - add a script that would run without asking;
-- change the bundled layout engine, or add a vendored file.
+- change the bundled layout engine or parser, or add a vendored file.
 
 Each check was tested by planting exactly that kind of change and seeing it fail. A change to any of this has to change the test and this page together, in the open.
 

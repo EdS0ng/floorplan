@@ -136,11 +136,13 @@ test('no code is downloaded, decoded or built from text at run time', () => {
 
 test('every shipped file is source, text or a known kind of image or font', () => {
   const kinds = new Set(shipped.map((f) => path.extname(f).toLowerCase()));
-  assert.deepEqual([...kinds].sort(), ['.html', '.js', '.json', '.md', '.mjs', '.png', '.txt', '.woff2', '.yaml'].filter((k) => kinds.has(k)), 'kinds of file');
-  for (const k of kinds) assert.ok(['.html', '.js', '.json', '.md', '.mjs', '.png', '.txt', '.woff2', '.yaml'].includes(k), `unexpected kind of file: ${k}. ${UPDATE}`);
+  assert.deepEqual([...kinds].sort(), ['.html', '.js', '.json', '.md', '.mjs', '.png', '.txt', '.wasm', '.woff2', '.yaml'].filter((k) => kinds.has(k)), 'kinds of file'); // fp2: .wasm
+  for (const k of kinds) assert.ok(['.html', '.js', '.json', '.md', '.mjs', '.png', '.txt', '.wasm', '.woff2', '.yaml'].includes(k), `unexpected kind of file: ${k}. ${UPDATE}`); // fp2: .wasm
+  // fp2 4.0: .wasm is compiled code, so it is allowed only for the parser, whose files are pinned below
+  assert.deepEqual(shipped.map(rel).filter((f) => f.endsWith('.wasm') && !f.startsWith('assets/vendor/tree-sitter/')), [], `compiled code outside the vendored parser. ${UPDATE}`);
 });
 
-test('vendored files are unchanged: the layout engine matches elkjs 0.9.3 on npm byte for byte', () => {
+test('vendored files are unchanged: the layout engine and the parser match their npm releases byte for byte', () => {
   const VENDOR = {
     // npm: elkjs@0.9.3, package/lib/elk.bundled.js
     'elk.bundled.js': 'b0745abd7f23cd91690a1587e377edbe19fd7233c783300290936720546216d4',
@@ -151,10 +153,23 @@ test('vendored files are unchanged: the layout engine matches elkjs 0.9.3 on npm
     'fonts/jetbrains-mono-LICENSE.txt': null,
     'fonts/jetbrains-mono-latin-ext-wght-normal.woff2': null,
     'fonts/jetbrains-mono-latin-wght-normal.woff2': null,
+    // fp2 4.0: the parser. .mjs is only a new name: Node 18 needs it to read the file as an ES module
+    // npm: tree-sitter-python@0.25.0, package/LICENSE, package/tree-sitter-python.wasm
+    'tree-sitter/tree-sitter-python-LICENSE.txt': 'd724405ce238a22c0d35769c5a36b386ad5958192efe8bbb304fb2896254575f',
+    'tree-sitter/tree-sitter-python.wasm': '16108b50df4ee9a30168794252ab55e7c93bfc5765d7fa0aa3e335752c515f47',
+    // npm: tree-sitter-typescript@0.23.2, package/LICENSE, package/tree-sitter-tsx.wasm, package/tree-sitter-typescript.wasm
+    'tree-sitter/tree-sitter-typescript-LICENSE.txt': '49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559',
+    'tree-sitter/tree-sitter-tsx.wasm': '79e5da75ea62855a0cd67177685f0164eac87d5f630b3cbe1e0a099751ad30f8',
+    'tree-sitter/tree-sitter-typescript.wasm': '778025db5a8be0e70f8ccc3671e486dfeddd048c25d9e8a70c26de2e1bf6f97d',
+    // npm: web-tree-sitter@0.27.3, package/LICENSE, package/web-tree-sitter.js, package/web-tree-sitter.wasm
+    'tree-sitter/web-tree-sitter-LICENSE.txt': 'c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78',
+    'tree-sitter/web-tree-sitter.mjs': '033651f5f3b57e7690cdb9202b0b5dd8869f2d1defb3a8a81c4664ac04f08daf',
+    'tree-sitter/web-tree-sitter.wasm': 'b64cf74c14a04c90fd4fc8a343632fd25a29ef9d91ae0ada0fe3eaf80cdcd658',
   };
   const dir = path.join(SKILL, 'assets', 'vendor');
   assert.deepEqual(allFiles(dir).sort(), Object.keys(VENDOR).sort(), `vendored files. ${UPDATE}`);
   assert.equal(sha256(path.join(dir, 'elk.bundled.js')), VENDOR['elk.bundled.js'], `elk.bundled.js changed. ${UPDATE}`);
+  for (const [f, sha] of Object.entries(VENDOR)) if (f.startsWith('tree-sitter/')) assert.equal(sha256(path.join(dir, f)), sha, `${f} changed. ${UPDATE}`); // fp2 4.0
 });
 
 test('checksums tell an exact copy of a release from a changed one', async () => {

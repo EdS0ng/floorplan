@@ -128,11 +128,12 @@ From `git diff main --stat`. Files that only the fork has are not listed.
 | `skills/floorplan/references/choosing-boundaries.md` | How to cut a map into systems, domains and modules |
 | `skills/floorplan/references/schema.md` | The new fields |
 | `skills/floorplan/references/blueprint.md` | One line: a blueprint leaves `git` out, and declares `lanes` early |
-| `docs/is-it-safe.md` | `delta.mjs` and `git worktree`. A test pins this list |
+| `docs/is-it-safe.md` | `delta.mjs` and `git worktree`, and the vendored parser. A test pins this list |
+| `.gitattributes` | Marks `.wasm` files as binary |
 | `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | The fork's version, one line in each |
 | `tests/release.test.mjs` | Compares upstream's part of the version with upstream's files |
 | `tests/agents.test.mjs` | Pi cases |
-| `tests/supply-chain.test.mjs`, `tests/unattended.test.mjs` | Lists they pin: the scripts, and the node fields |
+| `tests/supply-chain.test.mjs`, `tests/unattended.test.mjs` | Lists they pin: the scripts, the node fields, and the vendored files |
 
 `viewer.html` and `build.mjs` are the two to watch. Upstream changes them most, so they are where a merge is most likely to conflict. Together the fork's diff in them is 110 lines added and 27 removed.
 
