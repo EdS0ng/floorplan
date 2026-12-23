@@ -8,10 +8,12 @@ import { REPO, SKILL, readJson } from './helpers.mjs';
 
 const plugin = readJson(path.join(REPO, '.claude-plugin', 'plugin.json'));
 const marketplace = readJson(path.join(REPO, '.claude-plugin', 'marketplace.json'));
+// fp2 (fork): the fork's own version is upstream's plus -es.N. The tests below that read upstream's files compare upstream's part.
+const upstreamVersion = plugin.version.replace(/-es\.\d+$/, '');
 const read = (p) => fs.readFileSync(path.join(REPO, p), 'utf8');
 
 test('the plugin version is a semantic version', () => {
-  assert.match(plugin.version, /^\d+\.\d+\.\d+$/);
+  assert.match(upstreamVersion, /^\d+\.\d+\.\d+$/);
 });
 
 test('the marketplace lists this plugin, from this repo', () => {
@@ -37,11 +39,11 @@ test('the Codex marketplace lists this plugin, from this repo', () => {
 });
 
 test('the README version badge matches plugin.json', () => {
-  assert.match(read('README.md'), new RegExp(`badge/version-${plugin.version.replaceAll('.', '\\.')}-`));
+  assert.match(read('README.md'), new RegExp(`badge/version-${upstreamVersion.replaceAll('.', '\\.')}-`));
 });
 
 test('the changelog has an entry for this version', () => {
-  assert.match(read('CHANGELOG.md'), new RegExp(`^## ${plugin.version.replaceAll('.', '\\.')} \\(\\d{4}-\\d{2}-\\d{2}\\)$`, 'm'));
+  assert.match(read('CHANGELOG.md'), new RegExp(`^## ${upstreamVersion.replaceAll('.', '\\.')} \\(\\d{4}-\\d{2}-\\d{2}\\)$`, 'm'));
 });
 
 test('the skill has a name and description, and every file it points to exists', () => {
@@ -52,5 +54,5 @@ test('the skill has a name and description, and every file it points to exists',
 });
 
 test('CHECKSUMS.txt is for this version, so each release ships its fingerprints', () => {
-  assert.match(read('CHECKSUMS.txt'), new RegExp(`^# Floorplan ${plugin.version.replaceAll('.', '\\.')}:`), 'run node tools/checksums.mjs when bumping the version');
+  assert.match(read('CHECKSUMS.txt'), new RegExp(`^# Floorplan ${upstreamVersion.replaceAll('.', '\\.')}:`), 'run node tools/checksums.mjs when bumping the version');
 });

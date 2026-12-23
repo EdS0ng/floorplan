@@ -70,6 +70,43 @@ A map built from the Pi coding agent records `pi` as its agent, and the build le
 
 - On/off flags such as `--no-claude-md` or `--check` never take the argument after them as a value, so a folder can follow one (`scripts/lib/common.mjs`, `tests/fork-args.test.mjs`).
 
+## Installing
+
+Each release is a tag, and hosts install straight from this repo at that tag. `<owner>` is the GitHub account that holds the fork.
+
+### Claude Code
+
+Add an entry to the `plugins` list of a marketplace you keep:
+
+```json
+{
+  "name": "floorplan",
+  "source": {
+    "source": "github",
+    "repo": "<owner>/floorplan",
+    "ref": "v0.11.0-es.2",
+    "sha": "<the tag's commit>"
+  }
+}
+```
+
+`git rev-parse 'v0.11.0-es.2^{commit}'` prints the `sha`. Claude Code checks out the `sha` when both are set, so change the two together. Leave `version` out of the entry: the one in the plugin's own manifest wins.
+
+This repo's `.claude-plugin/marketplace.json` also works as a marketplace. Name the tag when you add it, because `main` holds upstream's plugin:
+
+```bash
+claude plugin marketplace add <owner>/floorplan@v0.11.0-es.2
+claude plugin install floorplan@floorplan
+```
+
+### Pi
+
+```bash
+pi install git:github.com/<owner>/floorplan@v0.11.0-es.2
+```
+
+`package.json` needs no `pi` manifest: without one, Pi finds the skill in the `skills/` folder at the root of the repo.
+
 ## Upstream files the fork edits
 
 From `git diff main --stat`. Files that only the fork has are not listed.
@@ -92,6 +129,8 @@ From `git diff main --stat`. Files that only the fork has are not listed.
 | `skills/floorplan/references/schema.md` | The new fields |
 | `skills/floorplan/references/blueprint.md` | One line: a blueprint leaves `git` out, and declares `lanes` early |
 | `docs/is-it-safe.md` | `delta.mjs` and `git worktree`. A test pins this list |
+| `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` | The fork's version, one line in each |
+| `tests/release.test.mjs` | Compares upstream's part of the version with upstream's files |
 | `tests/agents.test.mjs` | Pi cases |
 | `tests/supply-chain.test.mjs`, `tests/unattended.test.mjs` | Lists they pin: the scripts, and the node fields |
 
@@ -119,7 +158,8 @@ From `git diff main --stat`. Files that only the fork has are not listed.
 
 - `main` mirrors upstream. It takes no fork commits.
 - `es` holds all fork work.
-- A release is a tag on `es` named `v<upstream version>-es.N`. The first one is `v0.11.0-es.1`.
+- A release is a tag on `es` named `v<upstream version>-es.N`. The current one is `v0.11.0-es.2`.
+- The first one, `v0.11.0-es.1`, still has upstream's version, `0.11.0`, in its manifests. Later ones have their own.
 
 ## Rules for fork edits
 
@@ -127,7 +167,8 @@ These keep a merge from upstream small.
 
 - New logic goes in new files.
 - An edit to an upstream file is small and carries an `fp2` comment.
-- The fork never edits upstream's version fields, `README.md`, `CHANGELOG.md` or `CHECKSUMS.txt`.
+- The fork edits one version field: `version` in `.claude-plugin/plugin.json`, with `.codex-plugin/plugin.json` kept equal to it, as an upstream test requires. Hosts detect an update by comparing version strings, so each fork release needs its own. JSON has no comments, so these two edits carry no `fp2` marker.
+- The fork never edits `README.md`, `CHANGELOG.md` or `CHECKSUMS.txt`. So don't run `node tools/checksums.mjs` without `--check` here: it rewrites `CHECKSUMS.txt`.
 - The new model switches on only when `architecture.json` declares `lanes`. Without `lanes`, the map builds the upstream way.
 - Tests use synthetic fixtures only. The fork is public, so nothing from a private project goes into it.
 
@@ -150,10 +191,12 @@ git checkout es
 git merge main
 ```
 
-If the merge stops on a conflict, the fork's side of it is at an `fp2` marker. List the markers, resolve each conflicted file, then finish the merge:
+The `version` line in `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` conflicts on every upstream release. In both files, take upstream's new version and add the fork's suffix, restarting at `-es.1`: upstream's `0.12.0` becomes `0.12.0-es.1`. `tests/fork-release.test.mjs` fails if the suffix or upstream's bump is lost.
+
+In any other conflicted file, the fork's side is at an `fp2` marker. List the markers, resolve each conflicted file, then finish the merge:
 
 ```bash
-git grep -n fp2 -- skills/floorplan
+git grep -n fp2 -- skills/floorplan tests
 git add <each resolved file>
 git commit
 ```
@@ -175,13 +218,14 @@ Run it before and after a change. If the numbers grow, move logic out into a new
 
 ## How to tag a release
 
-The upstream version is the `version` field in `.claude-plugin/plugin.json`, which the fork leaves alone.
+Set `version` in `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` to the tag's name without the leading `v`, here `0.11.0-es.2`. Update the tag named in this file too. Commit, run the tests, then tag that commit:
 
 ```bash
 git checkout es
+git commit -am "Fork release v0.11.0-es.2"
 node --test
-git tag -a v0.11.0-es.1 -m "Floorplan 0.11.0, fork release 1"
-git push origin es v0.11.0-es.1
+git tag -a v0.11.0-es.2 -m "Floorplan 0.11.0, fork release 2"
+git push origin es v0.11.0-es.2
 ```
 
 Tag only a commit where `node --test` passes.
