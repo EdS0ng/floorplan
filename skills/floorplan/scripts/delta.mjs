@@ -24,6 +24,7 @@ import { parseArgs, mapDir, gitRun, gitInfo, keepOutOfGit, startScript, unattend
 import { modelOn } from './lib/model.mjs';
 import { outsideMap } from './lib/tracked.mjs';
 import { readPlans, resolvePlan, comparePlan, planRef } from './lib/plans.mjs';
+import { scannedNames } from './lib/graph-leaves.mjs';
 import { DELTA_SCHEMA, deltaFile, compareMaps, resolveBase, changedFiles, inferBase, comparableArch, fingerprint, baseName } from './lib/delta.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -69,8 +70,9 @@ async function graphOf(from, arch, name) {
   const scan = readJsonFile(scanFile);
   fs.writeFileSync(archFile, JSON.stringify(comparableArch(arch, scan)));
   await script('build.mjs', `Mapping ${name}`, from, '--out', out, '--arch', archFile, '--scan', scanFile, '--graph-only');
-  const graph = readJsonFile(path.join(out, 'graph.json')), bytes = new Map(scan.files.map((f) => [f.path, f.bytes]));
-  for (const f of graph.files) f.bytes = bytes.get(f.p); // compareMaps doesn't take a tiny file for a moved one
+  const graph = readJsonFile(path.join(out, 'graph.json')), byPath = new Map(scan.files.map((f) => [f.path, f]));
+  // for compareMaps: it doesn't take a tiny file for a moved one, and falls back on names where the parser had a gap
+  for (const f of graph.files) { const s = byPath.get(f.p); f.bytes = s.bytes; f.names = scannedNames(s); }
   return { scan, graph, unresolved: scanned.counts.unresolvedImports };
 }
 

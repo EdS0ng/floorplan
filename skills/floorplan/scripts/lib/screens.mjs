@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { blankBlockComments, importStatements } from './common.mjs';
+import { exportsIn } from './graph-leaves.mjs'; // fp2
 
 const P = path.posix;
 const JS_LANGS = new Set(['typescript', 'javascript', 'vue', 'svelte', 'astro']);
@@ -434,7 +435,7 @@ export function buildScreens({ graph, scan, root }) {
     return v;
   };
   const symRanges = (p) => {
-    const s = (files.get(p)?.s || []).map((x) => ({ name: x[0], line: x[2] })).sort((a, b) => a.line - b.line);
+    const s = exportsIn(files.get(p)?.s).map((x) => ({ name: x[0], line: x[2] })).sort((a, b) => a.line - b.line); // fp2: exportsIn
     return s.map((x, i) => ({ ...x, end: (s[i + 1]?.line || 1e9) - 1 }));
   };
   /** Line ranges of a file covered by a focus (null = the whole file). */

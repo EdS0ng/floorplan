@@ -18,6 +18,7 @@ import { compileGlob, globProblem, parseArgs, mapDir, unattendedMode, printJson,
 import { describedSince, isUnbuiltClone, lostKey } from './lib/tracked.mjs'; // fp2
 import { testLines } from './lib/tests.mjs'; // fp2
 import { maskSecrets } from './lib/health.mjs'; // fp2
+import { exportsIn, isLeaf, leafReport, rowsOf } from './lib/graph-leaves.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -144,7 +145,7 @@ const newRoutesByFile = new Map();
 for (const r of scan.routes) { if (!newRoutesByFile.has(r.file)) newRoutesByFile.set(r.file, []); newRoutesByFile.get(r.file).push(`${r.method} ${r.path}`); }
 function changeNote(p, prevPath = p) {
   const o = before.get(prevPath), n = now.get(p);
-  const os = new Set((o.s || []).map((s) => s[0])), ns = new Set((n.symbols || []).map((s) => s.name));
+  const os = new Set(exportsIn(o.s).map((s) => s[0])), ns = new Set(o.s?.length && isLeaf(o.s[0]) && n.leaves ? exportsIn(rowsOf(n)).map((s) => s[0]) : (n.symbols || []).map((s) => s.name)); // fp2: exports out of the declarations, when the last map has them
   const plus = [...ns].filter((x) => !os.has(x)), minus = [...os].filter((x) => !ns.has(x));
   const orr = new Set(oldRoutesByFile.get(prevPath) || []), nr = new Set(newRoutesByFile.get(p) || []);
   const rPlus = [...nr].filter((x) => !orr.has(x)).length, rMinus = [...orr].filter((x) => !nr.has(x)).length;
@@ -244,7 +245,7 @@ if (byDir.size) {
 }
 L.push('');
 L.push('BUILD');
-const testReport = new Set(testLines(buildOut)); // fp2: every TESTS line is passed on, and the other lines up to 40
+const testReport = new Set([...testLines(buildOut), ...leafReport(buildOut)]); // fp2: every TESTS and LEAVES line is passed on, and the other lines up to 40
 let others = 0;
 L.push(buildOut.split('\n').filter((l) => testReport.has(l) || l.startsWith('GIT  !') || (/^(✗|!|  - |ASSIGNMENT|  unassigned|    |DELTA|DESCRIPTIONS|  Run describe|✓)/.test(l) && others++ < 40)).join('\n')); // fp2: testReport, GIT  !, DELTA
 L.push('');

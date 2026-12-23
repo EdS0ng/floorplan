@@ -22,6 +22,7 @@ import { compileGlob, globProblem, gitRun, readJsonFile } from './common.mjs';
 import { deriveLevels, effectiveRoles } from './model.mjs';
 import { outsideMap } from './tracked.mjs';
 import { splitTestLinks } from './tests.mjs';
+import { interfaceDiff, unsureOf } from './graph-leaves.mjs';
 
 export const DELTA_SCHEMA = 'floorplan/delta@1';
 /** Altitudes, highest first. compareMaps takes the first one that matches. */
@@ -83,9 +84,6 @@ function linksAt(ix, level, isTest) {
   }
   return out;
 }
-
-/** The names a file exports. A default export counts as "default", whatever it is called inside the file. */
-const exportedNames = (f) => new Set((f.s || []).map(([name, , , isDefault]) => (isDefault ? 'default' : name)));
 
 /**
  * Files under this many bytes are not taken for moved: with so little in them, the same content says nothing about
@@ -158,6 +156,8 @@ const NODE_FIELDS = ['parent', 'level', 'role', 'lane', 'kind'];
 /**
  * Compares two graphs of the same project and returns what changed:
  *   { altitude, why, warnings, lanes, nodes, links, files, tests, interfaces, touched }
+ * `interfaces` holds the files whose exports changed and that another part imports: by name, and on a file with leaves
+ * by signature too (interfaceDiff).
  * `base` and `head` are graph.json objects. `changes` is what changedFiles returned; without it a file counts as
  * edited when its content hash differs, and nothing is known about files that are not on the map.
  * `inferred` holds the ids of parts that are only taken to be new (inferBase): they are marked, and `why` says so.
@@ -197,6 +197,7 @@ export function compareMaps(baseGraph, headGraph, { changes = null, inferred = n
   const files = emptyFiles(), tests = emptyFiles(), interfaces = [];
   const renames = renamesOf(base, head, changes);
   const renamedFrom = new Set(renames.values());
+  const unsure = [unsureOf(baseGraph), unsureOf(headGraph)];
   const gitEdited = changes && new Set([...changes.edited, ...changes.renamed.filter((r) => r.edited).map((r) => r.to)]);
   /** The other parts that import a file, in one graph. */
   const users = (ix, p) => (ix.graph.links || []).filter((l) => l.k === 'import' && l.b === `f:${p}` && l.a.startsWith('f:') && !isTest(l.a.slice(2)))
@@ -211,8 +212,8 @@ export function compareMaps(baseGraph, headGraph, { changes = null, inferred = n
     else if (wasPath !== p) list.renamed.push({ path: p, node: now.n, was: from });
     if (gitEdited ? gitEdited.has(p) : was.h !== now.h) list.edited.push({ path: p, node: now.n });
     if (test || was.tooLarge || now.tooLarge) continue; // a file too large to read has no known exports
-    const names = setDiff(exportedNames(was), exportedNames(now));
-    if (!names.added.length && !names.removed.length) continue;
+    const names = interfaceDiff(was, now, unsure[0].has(wasPath) || unsure[1].has(p));
+    if (!names) continue;
     const usedBy = [...new Set([...users(base, wasPath), ...users(head, p)])].sort(byText);
     if (usedBy.length) interfaces.push({ path: p, node: now.n, ...names, usedBy });
   }
@@ -288,8 +289,9 @@ export function compareMaps(baseGraph, headGraph, { changes = null, inferred = n
   return { altitude, why, warnings, lanes, nodes, links, files, tests, interfaces, touched };
 }
 
-/** An interface change in a few words: "+refund, −total". */
-const exportsText = (i) => some([...i.added.map((n) => `+${n}`), ...i.removed.map((n) => `−${n}`)], 4);
+/** The names in an interface change: "+refund", "−total", and "pay changed" for a new signature. */
+export const exportsList = (i) => [...i.added.map((n) => `+${n}`), ...i.removed.map((n) => `−${n}`), ...(i.changed || []).map((n) => `${n} changed`)];
+const exportsText = (i) => some(exportsList(i), 4);
 
 // ---------- as recent work ----------
 

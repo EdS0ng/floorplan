@@ -11,6 +11,9 @@ function createGraphQuery(G) {
   const kidsOf = new Map();
   for (const n of G.nodes) if (n.parent) { if (!kidsOf.has(n.parent)) kidsOf.set(n.parent, []); kidsOf.get(n.parent).push(n.id); }
 
+  const leaf = floorplanLeaves(); // fp2: reads the declarations in f.s (leaves-ext.js, which build.mjs puts after this file)
+  /** fp2: a declaration's lines and whether other files can reach it, on a map that has them. */
+  const leafOf = (s) => (leaf.is(s) ? { lines: [s[2], s[5]], exported: !!s[6] } : {});
   const nodeChain = (id) => { const out = []; let n = nodes.get(id); while (n) { out.push(n.id); n = n.parent ? nodes.get(n.parent) : null; } return out; };
   /** The node ids an item lives under, deepest first. */
   function owners(id) {
@@ -28,7 +31,7 @@ function createGraphQuery(G) {
     if (id.startsWith('r:')) { const r = routes[+id.slice(2)]; return r && { id, type: 'endpoint', name: r.name, description: r.d || '', path: `${r.m} ${r.p}` }; }
     if (id.startsWith('s:')) {
       const m = /^s:(.*)#(\d+)$/.exec(id); const f = m && files.get(m[1]); const s = f?.s?.[+m[2]];
-      return s && { id, type: s[1], name: s[0], description: s[4] || '', path: `${f.p}:${s[2]}` };
+      return s && { id, type: s[1], name: s[0], description: s[4] || '', path: `${f.p}:${s[2]}`, ...leafOf(s) }; // fp2: leafOf
     }
     return null;
   }
@@ -56,7 +59,7 @@ function createGraphQuery(G) {
     if (!kind || kind === 'module') for (const n of G.nodes) pool.push(['n:' + n.id, n.label, n.summary || '', n.id, 4]);
     if (!kind || kind === 'file') for (const f of G.files) pool.push(['f:' + f.p, f.name, f.d || '', f.p, 3]);
     if (!kind || kind === 'endpoint') routes.forEach((r, i) => pool.push(['r:' + i, r.name, r.d || '', `${r.m} ${r.p}`, 3]));
-    if (!kind || kind === 'symbol') for (const f of G.files) (f.s || []).forEach((s, i) => pool.push([`s:${f.p}#${i}`, s[0], s[4] || '', f.p, 1]));
+    if (!kind || kind === 'symbol') for (const f of G.files) (f.s || []).forEach((s, i) => { if (kind || !leaf.is(s) || s[1] !== 'test') pool.push([`s:${f.p}#${i}`, s[0], s[4] || '', f.p, 1]); }); // fp2: a test's title is a sentence and would match most questions, so tests are found only by asking for symbols
     // everything matching every word; if nothing does, the best partial matches
     const scored = [];
     for (const [id, name, desc, p, w] of pool) {
@@ -121,9 +124,11 @@ function createGraphQuery(G) {
       const rs = routesByFile.get(f.p) || [];
       if (rs.length) res.endpoints = rs.slice(0, 40).map((ri) => ({ id: 'r:' + ri, method: routes[ri].m, path: routes[ri].p, name: routes[ri].name }));
       const handlers = new Set(rs.map((ri) => routes[ri].h));
-      const ex = (f.s || []).map((s, i) => [s, i]).filter(([s]) => !handlers.has(s[0]));
+      const ex = (leaf.has(f) ? [] : f.s || []).map((s, i) => [s, i]).filter(([s]) => !handlers.has(s[0]));
       if (ex.length) res.exports = ex.slice(0, 30).map(([s, i]) => `s:${f.p}#${i} ${s[0]} (${s[1]})`);
       Object.assign(res, connections(id, 20));
+      // fp2: every one, in place of `exports`. Last, because the page cuts a long answer off at the end
+      if (leaf.has(f)) res.declarations = f.s.map((s, i) => ({ id: `s:${f.p}#${i}`, name: s[0], kind: s[1], ...leafOf(s) }));
     } else if (id.startsWith('r:')) {
       const ri = +id.slice(2), r = routes[ri];
       Object.assign(res, { method: r.m, routePath: r.p, handler: r.h, line: r.l, file: { id: 'f:' + r.f, name: files.get(r.f)?.name } });
@@ -133,7 +138,7 @@ function createGraphQuery(G) {
     } else {
       const m = /^s:(.*)#(\d+)$/.exec(id); const f = files.get(m[1]); const s = f.s[+m[2]];
       res.file = { id: 'f:' + f.p, name: f.name };
-      res.importedBy = G.links.filter((l) => l.b === 'f:' + f.p && (l.names || []).some((nm) => nm === s[0] || (nm === 'default' && s[3]))).slice(0, 25).map((l) => brief(l.a));
+      res.importedBy = G.links.filter((l) => l.b === 'f:' + f.p && (l.names || []).some((nm) => leaf.is(s) ? leaf.offers(s, nm) : nm === s[0] || (nm === 'default' && s[3]))).slice(0, 25).map((l) => brief(l.a)); // fp2: leaf
     }
     return res;
   }
@@ -257,7 +262,7 @@ function floorplanAskInstructions(G, engine) {
   const bp = G.meta?.blueprint;
   return [
     `You answer questions about the codebase "${G.project.name}" for someone exploring an interactive architecture map of it.`,
-    `The map has cards for modules (ids n:...), files (f:<path>), HTTP endpoints (r:<number>) and exported symbols (s:<path>#<number>), each with a human-readable name and description, connected by imports and HTTP calls.`,
+    `The map has cards for modules (ids n:...), files (f:<path>), HTTP endpoints (r:<number>) and ${G.meta?.leaves ? 'declarations: functions, classes, methods, types, constants and tests' : 'exported symbols'} (s:<path>#<number>), each with a human-readable name and description, connected by imports and HTTP calls.`, // fp2: declarations
     tools,
     bp ? `This map is a blueprint: a plan of a system that hasn't been built yet, so its files don't exist.${engine === 'cli' ? ` Instead of source files, read floorplan/plan.json${bp.source ? ` and ${bp.source} (what it was planned from)` : ''} when you need more than the map.` : ''} Answer about what would be built and why, and say plainly when the plan doesn't cover something.` : '',
     'Use a few lookups, not dozens. Then reply with JSON only: {"title", "answer", "items", "steps", "followups"}.',

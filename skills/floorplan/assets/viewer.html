@@ -854,6 +854,7 @@ const recentLabel = (list) => (list.some((x) => x.change === 'new') ? 'New' : 'C
 let recentShown = !!store.get('recent-hl', true);
 const setRecentShown = (on) => { recentShown = on; store.set('recent-hl', on); document.body.classList.toggle('no-recent', !on); };
 document.body.classList.toggle('no-recent', !recentShown);
+const Leaf = floorplanLeaves(); // fp2: reads the declarations in f.s (assets/leaves-ext.js)
 const symOf = (item) => { const m = /^s:(.*)#(\d+)$/.exec(item); const f = files.get(m[1]); return { f, s: f.s[+m[2]] }; };
 function humanize(s) { s = s.replace(/[_\-.]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
 
@@ -900,6 +901,8 @@ function project(item, ctx) {
 /** The visible export whose definition most closely precedes a line (the caller of an HTTP request). */
 function enclosingSymbol(f, line) {
   let best = null;
+  if (Leaf.has(f)) best = { id: `s:${f.p}#${Leaf.around(f, line)}` }; // fp2: a leaf has a last line, so the one around the line
+  else
   (f.s || []).forEach((s, i) => { if (s[2] <= line && (!best || s[2] > best.line)) best = { line: s[2], id: `s:${f.p}#${i}` }; });
   return best && parentOf.has(best.id) ? best.id : null;
 }
@@ -915,7 +918,7 @@ function buildAnswerView() {
     const inside = visible.filter((v) => v !== x && chain(v).includes(x));
     if (!names?.length) return inside;
     const f = files.get(x.slice(2));
-    const byName = inside.filter((v) => v.startsWith('s:') && names.some((nm) => { const s = symOf(v).s; return nm === s[0] || (nm === 'default' && s[3]); }));
+    const byName = inside.filter((v) => v.startsWith('s:') && names.some((nm) => { const s = symOf(v).s; if (Leaf.is(s)) return Leaf.offers(s, nm); /* fp2 */ return nm === s[0] || (nm === 'default' && s[3]); }));
     return byName.length ? byName : inside;
   };
   const proj = (x, names) => { const u = up(x); return u ? [u] : down(x, names); };
@@ -978,13 +981,13 @@ function buildView(container) {
         const src = conn('in', pa.outside);
         if (l.calls?.length) { let hit = false; for (const [ri] of l.calls) if (ri != null && ctx.vis.has('r:' + ri)) { add(src, 'r:' + ri, l, 1); hit = true; } if (!hit) add(src, 'm:' + f.p, l); continue; }
         const targets = new Set();
-        for (const nm of l.names || []) { const i = (f.s || []).findIndex((s) => nm === 'default' ? s[3] : s[0] === nm); if (i >= 0 && ctx.vis.has(`s:${f.p}#${i}`)) targets.add(`s:${f.p}#${i}`); }
+        for (const nm of l.names || []) { const i = (f.s || []).findIndex((s) => Leaf.is(s) ? Leaf.offers(s, nm) : nm === 'default' ? s[3] : s[0] === nm); /* fp2 */ if (i >= 0 && ctx.vis.has(`s:${f.p}#${i}`)) targets.add(`s:${f.p}#${i}`); }
         if (!targets.size) targets.add('m:' + f.p);
         for (const t of targets) add(src, t, l);
       } else if (l.a === fid && l.b !== fid) {
         const pb = project(l.b, ctx); if (!pb?.outside) continue;
         const dst = conn('out', pb.outside);
-        if (l.calls?.length) { for (const [, line] of l.calls) add(enclosingSymbol(f, line) || 'm:' + f.p, dst, l, 1); continue; }
+        if (l.calls?.length) { for (const [, line] of l.calls) { const from = enclosingSymbol(f, line); add(from && ctx.vis.has(from) ? from : 'm:' + f.p, dst, l, 1); } continue; } // fp2: only a card on the board, or the layout fails
         add('m:' + f.p, dst, l);
       }
       continue;
@@ -1567,7 +1570,7 @@ function renderContext() {
   const kind = state.container === 'root' ? 'Overview' : i.type === 'node' ? i.kind.charAt(0).toUpperCase() + i.kind.slice(1) : i.type === 'dir' ? 'Folder' : i.type === 'file' ? 'File' : i.type;
   const badge = state.container === 'root' ? '' : `<span class="ico" style="--c:${colorOf(i)}">${icon(iconKey(i))}</span>`;
   const model = modelWords(i.n); // fp2
-  $('#context').innerHTML = `<div class="k">${badge}${h(kind)}${model ? ` · ${h(model)}` : ''}</div><h1>${h(i.name)}</h1>${i.desc ? `<p class="cd" id="ctx-desc">${h(i.desc)}</p>` : ''}${state.view?.hidden ? `<p class="cx" style="color:var(--text-3);font-size:12.5px;margin-top:8px">${state.view.hidden} more exports aren't imported by name anywhere; they're listed in the details panel.</p>` : ''}${i.desc ? '<button type="button" class="ctx-more" aria-controls="ctx-desc" hidden></button>' : ''}`;
+  $('#context').innerHTML = `<div class="k">${badge}${h(kind)}${model ? ` · ${h(model)}` : ''}</div><h1>${h(i.name)}</h1>${i.desc ? `<p class="cd" id="ctx-desc">${h(i.desc)}</p>` : ''}${state.view?.hidden ? `<p class="cx" style="color:var(--text-3);font-size:12.5px;margin-top:8px">${state.view.hidden} ${Leaf.words(i.f).hidden /* fp2 */} listed in the details panel.</p>` : ''}${i.desc ? '<button type="button" class="ctx-more" aria-controls="ctx-desc" hidden></button>' : ''}`;
   foldContext();
 }
 /** On a phone the description folds to one line; the More / Less toggle shows only when there's more to read, and the choice is remembered on this device. */
@@ -1794,7 +1797,7 @@ function itemPanel(item, viaConnector) {
     if (url) actions.push(`<a class="btn soft" href="${hk(url)}">${iconI('open')}Open in editor</a>`);
     if (actions.length) html += `<div class="actions">${actions.join('')}</div>`;
     const owner = nodes.get(f.n);
-    html += `</div><div class="sec"><div class="stats">${PLAN ? `<div><b>${fmt(G.links.filter((l) => l.a === fid).length)}</b><span>uses</span></div>` : `<div><b>${fmt(f.loc)}</b><span>lines</span></div>`}<div><b>${(routesByFile.get(f.p) || []).length}</b><span>endpoints</span></div><div><b>${technical() ? (f.s || []).length : fmt(G.links.filter((l) => l.b === 'f:' + f.p).length)}</b><span>${technical() ? 'exports' : 'used by'}</span></div></div>
+    html += `</div><div class="sec"><div class="stats">${PLAN ? `<div><b>${fmt(G.links.filter((l) => l.a === fid).length)}</b><span>uses</span></div>` : `<div><b>${fmt(f.loc)}</b><span>lines</span></div>`}<div><b>${(routesByFile.get(f.p) || []).length}</b><span>endpoints</span></div><div><b>${technical() ? (f.s || []).length : fmt(G.links.filter((l) => l.b === 'f:' + f.p).length)}</b><span>${technical() ? Leaf.words(f).count /* fp2 */ : 'used by'}</span></div></div>
       ${owner ? `<div class="list" style="margin-top:12px">${rowFor('n:' + owner.id, 'module')}</div>` : ''}</div>`;
     html += listSec('Endpoints', (routesByFile.get(f.p) || []).map((ri) => routeRow(ri)), undefined, 60);
     const inL = G.links.filter((l) => l.b === fid), outL = G.links.filter((l) => l.a === fid);
@@ -1802,7 +1805,7 @@ function itemPanel(item, viaConnector) {
     html += listSec('Used by', inL.map((l) => rowL(l, l.a)));
     html += listSec('Depends on', outL.map((l) => rowL(l, l.b)));
     const handlers = new Set((routesByFile.get(f.p) || []).map((ri) => routes[ri].h));
-    if (technical()) html += listSec('Exports', (f.s || []).map((s, k) => [s, k]).filter(([s]) => !handlers.has(s[0])).map(([s, k]) => `<a class="row" ${parentOf.has(`s:${f.p}#${k}`) ? `data-go="s:${hk(f.p)}#${k}"` : ''}><span class="dot" style="background:var(--n-symbol)"></span><span class="rt"><div class="rn" style="font-family:var(--mono);font-size:12px">${h(s[0])}</div>${s[4] ? `<div class="rd">${h(s[4])}</div>` : ''}</span><span class="rc">${h(s[1])} · L${s[2]}</span></a>`), undefined, 60);
+    if (technical()) html += listSec(Leaf.words(f).list, (f.s || []).map((s, k) => [s, k]).filter(([s]) => !handlers.has(s[0])).map(([s, k]) => `<a class="row" ${parentOf.has(`s:${f.p}#${k}`) ? `data-go="s:${hk(f.p)}#${k}"` : ''}><span class="dot" style="background:var(--n-symbol)"></span><span class="rt"><div class="rn" style="font-family:var(--mono);font-size:12px">${h(s[0])}</div>${s[4] ? `<div class="rd">${h(s[4])}</div>` : ''}</span><span class="rc">${h(s[1])} · ${Leaf.where(s)}</span></a>`), undefined, Leaf.words(f).max); // fp2: Leaf
   } else if (i.type === 'route') {
     const r = i.r, url = editorUrl(r.f, r.l);
     html += pathBox(`${r.m} ${r.p}`);
@@ -1820,7 +1823,7 @@ function itemPanel(item, viaConnector) {
     if (url) actions.push(`<a class="btn soft" href="${hk(url)}">${iconI('open')}Open in editor</a>`);
     html += `<div class="actions">${actions.join('')}</div></div>`;
     html += `<div class="sec"><h3>Defined in</h3><div class="list">${rowFor('f:' + i.f.p)}</div></div>`;
-    const users = G.links.filter((l) => l.b === 'f:' + i.f.p && (l.names || []).some((nm) => nm === i.s[0] || (nm === 'default' && i.s[3])));
+    const users = G.links.filter((l) => l.b === 'f:' + i.f.p && (l.names || []).some((nm) => Leaf.is(i.s) ? Leaf.offers(i.s, nm) : nm === i.s[0] || (nm === 'default' && i.s[3]))); // fp2: Leaf
     html += listSec('Imported by', users.map((l) => rowFor(l.a)));
   } else html += '</div>';
   return html;
@@ -1920,7 +1923,7 @@ const FLOWS_KEY = `flows:${G.project.name}`;
 const stableRef = (id) => id.startsWith('r:') ? `route:${routes[+id.slice(2)].m} ${routes[+id.slice(2)].p}` : id.startsWith('s:') ? `sym:${symOf(id).f.p}#${symOf(id).s[0]}` : id;
 function liveRef(ref) {
   if (ref.startsWith('route:')) { const i = routes.findIndex((r) => `${r.m} ${r.p}` === ref.slice(6)); return i < 0 ? null : 'r:' + i; }
-  if (ref.startsWith('sym:')) { const p = ref.slice(4, ref.lastIndexOf('#')), nm = ref.slice(ref.lastIndexOf('#') + 1); const i = files.get(p)?.s?.findIndex((s) => s[0] === nm) ?? -1; return i < 0 ? null : `s:${p}#${i}`; }
+  if (ref.startsWith('sym:')) return Leaf.ref(ref, files); // fp2
   return Q.exists(ref) ? ref : null;
 }
 const toStored = (fl) => ({ id: fl.id, title: fl.title, description: fl.description, steps: fl.steps.map((s) => ({ ref: stableRef(s.ref), note: s.note })) });

@@ -198,6 +198,35 @@ test('module: an interface changed, when another module imports the file', () =>
   }
 });
 
+// scan.mjs runs before the temp folder has an architecture.json, so on both sides the build reads the leaves
+test('module: a signature changed in a file with leaves, and not a body, a private function or a file with a gap', () => {
+  const TARIFF = 'export function fee(days: number): number;\nexport function fee(days: string): number;\nexport function fee(days: any) { return rate(days); }\nfunction rate(days: number) { return days; }\n';
+  const USER = "import { fee } from '../../shared/tariff';\nexport const bill = () => fee(1);\n";
+  /** The delta of a change to shared/tariff.ts, which another module imports. */
+  const after = (from, to, opts) => deltaOf((root) => {
+    write(root, 'shared/tariff.ts', TARIFF + (opts?.more || ''));
+    write(root, 'server/loans/bill.ts', USER);
+    commitAll(root, 'Charge for loans');
+    assert.ok(TARIFF.includes(from));
+    write(root, 'shared/tariff.ts', TARIFF.replace(from, to) + (opts?.more || ''));
+  }, opts);
+  const changed = [{ path: 'shared/tariff.ts', node: 'base', added: [], removed: [], changed: ['fee'], usedBy: ['loans.ledger'] }];
+  // the second overload; and the same against a base with no map in it
+  for (const opts of [{}, { mapped: false }]) {
+    const d = after('days: string', 'days: boolean', opts);
+    assert.equal(d.altitude, 'module');
+    assert.deepEqual(d.interfaces, changed);
+    assert.deepEqual(d.why, ['shared/tariff.ts changed what it exports (fee changed), and Ledger imports it']);
+    assert.match(deltaTask(d, (id) => id).items.find((i) => i.ref === 'f:shared/tariff.ts').note, /Changed exports: fee changed\. Used by loans\.ledger/);
+  }
+  const quiet = [
+    after('return rate(days)', 'return rate(days) + 1'),
+    after('rate(days: number)', 'rate(days: string)'),
+    after('days: string', 'days: boolean', { more: 'export const = ;\n' }), // syntax the parser doesn't know
+  ];
+  for (const d of quiet) assert.deepEqual([d.altitude, d.interfaces, paths(d.files.edited)], ['code', [], ['shared/tariff.ts']]);
+});
+
 test('domain: a new link between domains, a new domain, and a domain in another role', () => {
   const link = deltaOf((root) => append(root, 'server/loans/ledger.js', `import { mend } from '../repairs/bench.js';\n`));
   assert.equal(link.altitude, 'domain');

@@ -531,7 +531,7 @@ test('a map with lanes: the build report has a TESTS line, and a line for each t
     '  tests/helpers.js → shop.orders.api  (by directory: the nearest code is in the top folder)',
     '  tests/smoke.test.js → shop.orders.api  (by directory: the nearest code is in the top folder)',
   ]);
-  assert.match(lines[at + 7], /^DESCRIPTIONS/);
+  assert.match(lines[at + 7], /^LEAVES/);
   assert.match(lines[at - 1], /^LINKS/);
   // --check prints it too, and --json carries the same facts as data
   assert.match(run('build.mjs', shop, '--check'), /^TESTS  8 of 8 test files placed/m);

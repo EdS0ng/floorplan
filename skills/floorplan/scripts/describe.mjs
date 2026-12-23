@@ -14,6 +14,7 @@ import path from 'node:path';
 import { parseArgs, fmtNum, mapDir, toPosix, unattendedMode, printJson, readJsonFile } from './lib/common.mjs';
 import { fallbackFileName, fallbackRouteName, routeKey } from './lib/names.mjs';
 import { maskSecrets, lineIndex } from './lib/health.mjs';
+import { exportsIn } from './lib/graph-leaves.mjs'; // fp2
 
 const args = parseArgs(process.argv.slice(2));
 unattendedMode(args);
@@ -257,9 +258,10 @@ for (const [nid, list] of byNode) {
       if (f.review) out.push(`current: ${f.name} — ${f.d}
 changed: ${f.review}`);
       if (f.doc) out.push(`doc: ${f.doc}`);
-      if (f.s?.length) {
-        const syms = f.s.slice(0, 12).map((s) => `${s[0]}${s[1] === 'function' ? '()' : ''}${s[4] ? ` (${s[4]})` : ''}`);
-        out.push(`defines: ${syms.join('; ')}${f.s.length > 12 ? `; … +${f.s.length - 12}` : ''}`);
+      const s = exportsIn(f.s); // fp2: of the declarations, only what the file exports
+      if (s.length) {
+        const syms = s.slice(0, 12).map((s) => `${s[0]}${s[1] === 'function' ? '()' : ''}${s[4] ? ` (${s[4]})` : ''}`);
+        out.push(`defines: ${syms.join('; ')}${s.length > 12 ? `; … +${s.length - 12}` : ''}`);
       }
       const u = top(usesOf.get(f.p)), b = top(usedBy.get(f.p));
       if (u) out.push(`uses: ${u}`);

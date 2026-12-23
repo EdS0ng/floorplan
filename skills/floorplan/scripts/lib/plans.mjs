@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { readJsonFile } from './common.mjs';
 import { maskSecrets } from './health.mjs';
 import { LEVELS, ROLES, deriveLevels, effectiveRoles, levelFits, nodeFields } from './model.mjs';
-import { ALTITUDES, compareMaps } from './delta.mjs';
+import { ALTITUDES, compareMaps, exportsList } from './delta.mjs';
 
 export const PLAN_SCHEMA = 'floorplan/change-plan@1';
 /** "proposed" and "approved" plans are open: the map draws them. "done" and "dropped" ones are only listed. */
@@ -310,7 +310,7 @@ export function comparePlan(plan, delta, base, head) {
     const p = part(x.node);
     p.files = [...new Set([...(p.files || []), x.path])];
   }
-  for (const i of delta.interfaces) if (!under(i.node, interfaces) && !listed.has(i.node)) { const p = part(i.node); p.interface = true; p.exports = [...(p.exports || []), ...i.added.map((n) => `+${n}`), ...i.removed.map((n) => `−${n}`)]; }
+  for (const i of delta.interfaces) if (!under(i.node, interfaces) && !listed.has(i.node)) { const p = part(i.node); p.interface = true; p.exports = [...(p.exports || []), ...exportsList(i)]; }
   for (const { exports: names, ...p } of parts.values()) {
     const what = [
       ...(p.fields ? [`its ${p.fields.join(' and ')}`] : []), ...(p.files ? [`${plural(p.files.length, 'file')}: ${some(p.files)}`] : []), ...(p.interface ? [`what other parts use: ${some(names)}`] : []),

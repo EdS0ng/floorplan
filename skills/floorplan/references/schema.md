@@ -2,7 +2,7 @@
 
 `floorplan/architecture.json` describes the structure: systems, domains, modules, outside services, flows. How to choose them is in [choosing-boundaries.md](choosing-boundaries.md). Names and descriptions for individual files and routes go in `floorplan/descriptions/*.json` instead (see [writing-descriptions.md](writing-descriptions.md)). They're kept separate so parallel agents can write them without conflicts. `build.mjs` checks both against the scan and reports problems by field.
 
-Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#tests) · [nodes](#nodes) · [lane, role and level](#lane-role-and-level) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Change plans](#change-plans) · [Full example](#full-example)
+Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#tests) · [declarations](#declarations) · [nodes](#nodes) · [lane, role and level](#lane-role-and-level) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Change plans](#change-plans) · [Full example](#full-example)
 
 ## Top level
 
@@ -83,6 +83,37 @@ When a folder's name alone made files tests, a line names the folder (up to 8, a
 
 ```
   tests by folder name only: src/LabTests/ (4 files, used by code), tests/ (2 files). Is any of it product code? List it in "tests.exclude".
+```
+
+## declarations
+
+On a map with lanes the build lists every declaration of a TypeScript, TSX or Python file, exported or not: functions, classes, methods, constants, types and test blocks. Other languages list their exports, as a map without lanes does. There is nothing to write for this in architecture.json.
+
+The page shows them with technical detail on, where it showed the exports. `query.mjs show <file>` returns them as `declarations`, and `find` and `show` give each its `lines` and whether it is `exported`. `find` returns test blocks only with `--kind symbol`.
+
+In `graph.json`, a file's `s` holds one row per declaration, in the order of the file:
+
+```
+[name, kind, line, default, doc, end, exported, sig, as?]
+```
+
+| slot | meaning |
+|---|---|
+| `name` | a method is `Class.method`, a test is `describe title > test title`, a default export without a name is `default`. Two rows can share a name (overloads) |
+| `kind` | `function` `class` `method` `const` `type` `test` |
+| `line`, `end` | first and last line. Rows can nest: a class holds its methods |
+| `default` | 1 for the default export |
+| `doc` | the comment above it. Only on an export |
+| `exported` | 1 when code outside the file can reach it, else 0 |
+| `sig` | hash of the declaration up to its body. Empty on a name the file imports and exports again: it is declared elsewhere, its `kind` is `export` or `default`, and it comes after the declarations |
+| `as` | a list of the names importers use, only when that is not just `name`: `["b"]` for `export { a as b }`, `["default"]` for a default export |
+
+A file without declarations has rows of the first five slots, one per export. The id of a row is its place in the list, `s:<path>#<index>`, so it changes when the file does. Saved flows name a row as `sym:<path>#<name>`: the first of that name, or else the one importers call that.
+
+`meta.leaves` says what was read: `version`, `files`, `count`, `tests` (test blocks), `exported`, `outside`, `skipped` (`[{ path, reason }]`: files that show their exports only) and `partial` (paths of files with syntax the parser doesn't know, where a declaration may be missing). `outside` counts the lines of code in no declaration and no import, without test files. A few are normal: `void name;`, or an `export { … }` list. The build prints the same, and `--json` has it as `leaves`, with `outsideFiles`:
+
+```
+LEAVES  412 declarations in 58 files, 96 test blocks among them · 6 lines of code outside declarations and imports, tests not counted
 ```
 
 ## nodes
@@ -266,6 +297,10 @@ A change plan says how a change that isn't built yet alters the map: which parts
 How it compares:
 - A file that moved or was renamed is one file, not one removed and one added. Files under 32 bytes are never paired this way: every empty `__init__.py` is the same, so they count as one removed and one added.
 - When the base has no committed architecture.json (`"arch": "current"`), today's is used for both sides, and a warning says how many files of the base its globs don't cover. A renamed file counts as in the part that owns it now. A part that owns code now and owned none at the base is listed as added with `"inferred": true`, and `why` says that it is inferred.
+
+- `interfaces` lists the files whose exports changed and that another part imports. A file has `added` and `removed` names, and `usedBy`. With [declarations](#declarations) it can also have `changed`: names that are still exported, with another signature. A signature is the declaration up to its body, so an edit inside a function is no change. Every overload counts, and so do the methods of an exported class. A constant with no written type has its value in its signature.
+- Only names are compared when either side's declarations can't be relied on: the parser skipped the file, or met syntax it doesn't know. The same goes for a language without a grammar.
+- A default export that got another name of its own isn't in `changed`, whatever else changed in its signature.
 
 What follows from an op counts as planned: everything inside a part the plan adds, the links that go with a removed part, and edits in the part a planned link starts from. Test files, and files that aren't on the map, aren't compared.
 
