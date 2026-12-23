@@ -20,6 +20,8 @@ import { resolveRoutes, matchCalls, matchWayfinder, inertiaLinks } from './lib/r
 import { nuxtAutoImports } from './lib/nuxt.mjs';
 import { serverlessRoutes } from './lib/serverless.mjs';
 import { edgeFunctionRoutes } from './lib/supabase-functions.mjs';
+import { modelOn } from './lib/model.mjs'; // fp2
+import { addLeaves, leafLines } from './lib/leaves.mjs'; // fp2
 
 const args = parseArgs(process.argv.slice(2));
 const unattended = unattendedMode(args);
@@ -111,6 +113,11 @@ for (const { path: p, repo } of fileList) {
   }
   files.push(f);
 }
+
+// fp2: on a map with lanes, every declaration of each file (lib/leaves.mjs). Without lanes there is no parser and no marker.
+let withLanes = false;
+try { withLanes = modelOn(readJsonFile(path.join(outDir, 'architecture.json'))); } catch {}
+const leaves = withLanes ? await addLeaves(root, files) : null;
 
 /** Lines in a file, read in chunks so a huge file is never held in memory at once. */
 function countLines(abs) {
@@ -212,6 +219,7 @@ const scan = {
     ...(f.doc ? { doc: f.doc } : {}),
     ...(f.h ? { h: f.h, sig: f.sig } : {}),
     ...(f.symbols?.length ? { symbols: f.symbols } : {}),
+    ...(f.leaves ? { leaves: f.leaves, outside: f.outside } : {}), // fp2
     ...(f.tooLarge ? { tooLarge: true } : {}),
     ...(f.issues ? { issues: f.issues } : {}),
     ...(f.screens ? { screens: f.screens } : {}),
@@ -223,6 +231,7 @@ const scan = {
   routes,
   http,
   hosts,
+  ...(leaves ? { leaves } : {}), // fp2
 };
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, JSON.stringify(scan));
@@ -268,6 +277,7 @@ if (leftOut.line) line(leftOut.line);
 const byLang = {};
 for (const f of code) { byLang[f.lang] ??= { files: 0, loc: 0 }; byLang[f.lang].files++; byLang[f.lang].loc += f.loc; }
 line(`CODE   ${Object.entries(byLang).sort((a, b) => b[1].loc - a[1].loc).slice(0, 10).map(([k, v]) => `${k} ${v.files} files/${fmtNum(v.loc)} loc`).join(' · ')}`);
+if (leaves) leafLines(leaves).forEach((l) => line(l)); // fp2
 line();
 
 // directory tree of code, collapsing small dirs
