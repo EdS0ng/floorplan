@@ -146,7 +146,7 @@ function mappedSeedSwap(mode) {
   return root;
 }
 const AUTHORED = ['.gitignore', 'architecture.json', 'custom-flows.json', 'descriptions/site.json', 'health-dismissed.json', 'plans/labels.json'];
-const GENERATED = ['.cache/scan.json', 'artifact.html', 'graph.json', 'index.html', 'page-safety.mjs', 'query.mjs', 'recent-work.json', 'seed-swap-map.html', 'serve.mjs'];
+const GENERATED = ['.cache/scan.json', 'artifact.html', 'graph.json', 'index.html', 'page-safety.mjs', 'query.mjs', 'recent-work.json', 'seed-swap-map.html', 'serve.mjs', 'source.mjs'];
 
 // ---------- the "git" value ----------
 test('"git": "authored" is the only value, and it switches the mode on by itself', () => {
