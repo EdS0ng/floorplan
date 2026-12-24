@@ -38,6 +38,14 @@ function find(re) {
   return out;
 }
 
+/** fp2: the same over whole files, so a call may go over several lines. Whole-line comments are left out first. */
+function findAcross(re) {
+  return code.flatMap((f) => {
+    const text = read(f).split('\n').filter((l) => !/^\s*(\/\/|\/?\*)/.test(l)).join('\n');
+    return [...text.matchAll(new RegExp(re, 'g'))].map((m) => ({ file: rel(f), text: m[0], m }));
+  });
+}
+
 test('the plugin is only a skill: no hooks, MCP servers or commands that run on their own', () => {
   // .claude/ is the maintainer's own local settings, ignored by git
   const all = allFiles(REPO).filter((f) => !f.startsWith('.claude/'));
@@ -94,7 +102,7 @@ test('it reaches the internet in one place: the waitlist, only when someone sign
 
 test('it runs a fixed list of programs, and never through a shell', () => {
   const importers = find(/from\s+['"](?:node:)?child_process['"]/).map((x) => x.file).sort();
-  assert.deepEqual(importers, ['assets/serve.mjs', 'scripts/lib/common.mjs', 'scripts/open.mjs', 'scripts/refresh.mjs'], `files that start programs. ${UPDATE}`);
+  assert.deepEqual(importers, ['assets/serve.mjs', 'scripts/lib/common.mjs', 'scripts/lib/program.mjs', 'scripts/open.mjs', 'scripts/refresh.mjs'], `files that start programs. ${UPDATE}`); // fp2: program.mjs
   // only spawn and execFileSync, which take a program and its arguments (regex .exec() is text matching)
   const names = find(/import\s*\{([^}]*)\}\s*from\s+['"](?:node:)?child_process['"]/).flatMap((x) => x.m[1].split(',').map((n) => n.trim()));
   assert.deepEqual([...new Set(names)].sort(), ['execFileSync', 'spawn'], `child_process functions used. ${UPDATE}`);
@@ -110,15 +118,19 @@ test('it runs a fixed list of programs, and never through a shell', () => {
     "'git'",
     'opener[0]',
     'cmd',
-    'program', // fp2 4.4: startProgram in common.mjs, whose callers are pinned below
+    'program', // fp2 4.4: startProgram in lib/program.mjs, whose callers are pinned below
   ]);
   const starts = find(/\b(spawn|execFileSync)\(\s*([^,]+),/).map((x) => ({ ...x, prog: x.m[2].trim() }));
   assert.ok(starts.length >= 8, 'found the calls');
   assert.deepEqual(starts.filter((s) => !ALLOWED.has(s.prog)).map((s) => `${s.file}:${s.line} ${s.prog}`), [], `programs started. ${UPDATE}`);
   assert.match(read(path.join(SKILL, 'scripts', 'refresh.mjs')), /const node = process\.execPath;/);
-  // fp2 4.4: startProgram starts Node on the skill's own scripts, and for calls.mjs an indexer that is already installed
-  const passed = find(/(?<!function )\bstartProgram\(\s*([^,]+),/).map((x) => `${x.file}: ${x.m[1].trim()}`);
-  assert.deepEqual(passed, ['scripts/calls.mjs: indexer.program', 'scripts/lib/common.mjs: process.execPath'], `programs started through startProgram. ${UPDATE}`);
+  // fp2 4.4: one file starts a program it is given, startProgram. It is used for Node on the skill's own scripts, and
+  // by calls.mjs for an indexer that is already installed (lib/indexer.mjs finds it)
+  assert.deepEqual(starts.filter((s) => s.prog === 'program').map((s) => s.file), ['scripts/lib/program.mjs'], `files that start a program they are given. ${UPDATE}`);
+  assert.deepEqual(findAcross(/\b(?:spawn|execFileSync)\(\s*program\b/).map((x) => x.file), ['scripts/lib/program.mjs'], UPDATE);
+  assert.deepEqual([...new Set(findAcross(/\bstartProgram\b/).map((x) => x.file))].sort(), ['scripts/calls.mjs', 'scripts/lib/program.mjs'], `files that name startProgram. ${UPDATE}`);
+  const passed = findAcross(/(?<!function )\bstartProgram\(\s*([^,]+),/).map((x) => `${x.file}: ${x.m[1].trim()}`);
+  assert.deepEqual(passed, ['scripts/calls.mjs: indexer.program', 'scripts/lib/program.mjs: process.execPath'], `programs started through startProgram. ${UPDATE}`);
   assert.match(read(path.join(SKILL, 'scripts', 'calls.mjs')), /const INDEXER = 'scip-typescript';/);
   // the browser openers open the map's local address and nothing else
   const openers = /\? \['cmd', \['\/c', 'start', '', u\]\] : process\.platform === 'darwin' \? \['open', \[u\]\] : \['xdg-open', \[u\]\]/;
@@ -133,6 +145,12 @@ test('no code is downloaded, decoded or built from text at run time', () => {
   assert.match(read(path.join(SKILL, 'assets', 'serve.mjs')), /const coreSrc = fs\.readFileSync\(path\.join\(here, 'query\.mjs'\), 'utf8'\)/);
   assert.deepEqual(find(/\bimport\s*\(/).map((x) => `${x.file}:${x.line}`), [], `dynamic import. ${UPDATE}`);
   assert.deepEqual(find(/from\s+['"](?:node:)?(vm|worker_threads|inspector|wasi)['"]|new Worker\(|WebAssembly\./).map((x) => `${x.file}: ${x.text}`), [], `other ways to run code. ${UPDATE}`);
+  // fp2 4.0: compiled code is loaded at run time by one file, and only the vendored parser and its grammars
+  const loads = findAcross(/\b(Language\s*\.\s*load|Parser\s*\.\s*init)\(\s*([^\n]*)/);
+  assert.deepEqual(loads.map((x) => `${x.file}: ${x.m[1]}`).sort(), ['scripts/lib/leaves.mjs: Language.load', 'scripts/lib/leaves.mjs: Parser.init'], `who loads the parser. ${UPDATE}`);
+  assert.match(loads.find((x) => x.m[1] === 'Language.load').m[2], /^path\.join\(VENDOR, `tree-sitter-\$\{\w+\}\.wasm`\)/, `what it loads. ${UPDATE}`);
+  assert.match(read(path.join(SKILL, 'scripts', 'lib', 'leaves.mjs')), /^const VENDOR = path\.join\(path\.dirname\(fileURLToPath\(import\.meta\.url\)\), '\.\.', '\.\.', 'assets', 'vendor', 'tree-sitter'\);$/m);
+  assert.deepEqual(findAcross(/['"`][^'"`\n]*tree-sitter[^'"`\n]*\.mjs['"`]/).map((x) => x.file), ['scripts/lib/leaves.mjs'], `who imports the parser. ${UPDATE}`);
   // decoding base64: only Health reading the middle of a token it found, to tell what kind of token it is
   assert.deepEqual(find(/\batob\(|['"]base64['"]\s*\)/).filter((x) => x.file !== 'scripts/build.mjs').map((x) => x.file), ['scripts/lib/health.mjs'], `base64 decoding. ${UPDATE}`);
   // no long opaque strings that could hide a payload (the build inlines the logo and fonts from files)

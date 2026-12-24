@@ -259,7 +259,7 @@ const tests = attachTests({ arch, model, nodes, files: included, owner, edges: s
 tests.errors.forEach(err); tests.warnings.forEach(warn);
 // fp2: on a map with lanes, every declaration of a file and not only its exports (lib/graph-leaves.mjs)
 const leaves = await prepareLeaves({ model, scan, root, files: included, isTest: tests.is, scrub });
-const calls = prepareCalls({ model, scan, dir: outDir, files: included, rows: leaves.rows, isTest: tests.is }); // fp2: the links between them that calls.mjs found
+const calls = prepareCalls({ model, scan, root, dir: outDir, files: included, rows: leaves.rows, isTest: tests.is }); // fp2: the links between them that calls.mjs found
 
 // ---------- endpoints ----------
 const resolveEndpoint = (ref, where) => {

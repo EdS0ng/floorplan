@@ -118,9 +118,19 @@ LEAVES  412 declarations in 58 files, 96 test blocks among them · 6 lines of co
 
 ## call links
 
-On a map with lanes, `calls.mjs` finds which declaration uses which, for TypeScript and TSX. It has `scip-typescript` read the code, when that is installed, and saves the links in `floorplan/.cache/calls.json`. There is nothing to write for this in architecture.json.
+On a map with lanes, `calls.mjs` finds which declaration uses which, for TypeScript and TSX. It has `scip-typescript` read the code, when that is on `PATH`, and saves the links in `floorplan/.cache/calls.json`. There is nothing to write for this in architecture.json.
 
-A link starts at the innermost [declaration](#declarations) of any kind around the place where a name is used, test blocks included. It ends at the function, method or class with that name. Any use counts: a call, a component in JSX, a function passed on as a value, a class named as a type. There is no link for a property, a constant that holds no function, a member of an interface, a default export without a name, a declaration's use of itself, or a name in another package.
+A link starts at the innermost [declaration](#declarations) of any kind around the place where a name is used, test blocks included. It ends at the function, method or class with that name. Any use counts: a call, a component in JSX, a function passed on as a value, a class named as a type. Reading or setting an accessor links to its getter and its setter, both. A name imported from another package of the same repository has a link when the import leads to its source.
+
+There is no link:
+
+- to a property, a constant that holds no function, a type, or a declaration from itself;
+- from code at the top level of a file, or in a test hook such as `beforeEach`: it is in no declaration;
+- for `super(...)`, a method of an object literal, a call through an interface, or a method of a named class expression;
+- to a default export without a name, or to any but the last name of `const { x, y } = make()`;
+- to another package of the repository when the import leads to its built `.d.ts` files, or to a package outside it;
+- when a name could mean more than one declaration: a static and an instance method with the same name in one class, or the same name in the same place of two packages without a `name`;
+- from or to a file with a line separator (U+2028, U+2029) or a carriage return alone in it. TypeScript counts those as line ends, and Floorplan doesn't.
 
 The page draws the links of a file on its board with technical detail on, and lists them in the side panel of a declaration as "Called from", "Calls" and "Called from tests". Lines from tests are not drawn. A board gets at most 100 lines between cards, for at most 40 declarations, those with the most links first. `query.mjs show <declaration>` returns `callers` and `callees`, each with a `count`.
 
@@ -140,18 +150,33 @@ An index is the place of the declaration in the file's `s`, so `s:<path>#<index>
 | `indexer` | `{ name, version }` |
 | `count`, `fromTests` | the links on the map, and how many of them start in a test file |
 | `files` | the files that calls.json covers |
-| `stale` | `{ files, links }`: files that changed or went since then, and the links left out for it |
-| `notIndexed` | TypeScript files on the map that calls.json doesn't cover |
+| `stale` | `{ files, links, projects }`: files that changed or went since then, the links left out for it, and how many `tsconfig.json` files changed |
+| `notIndexed` | how many TypeScript files on the map calls.json doesn't cover |
+| `unknown` | the paths, sorted, of the TypeScript and TSX files on the map whose links may be incomplete: a file that changed or isn't covered, and a file at either end of a link that was left out. For a declaration in one of them, no callers means that none are known. When a `tsconfig.json` changed, that is every file |
 
-The build prints the same, and `--json` has it as `calls`, with the paths in `staleFiles` and `notIndexedFiles`:
+The build prints the same, and `--json` has it as `calls`, with the paths in `staleFiles`, `staleProjects` (folders) and `notIndexedFiles`:
 
 ```
-CALLS  1,204 call links between declarations, 310 of them from test files · 2 files changed since, so 37 links left out: run refresh.mjs, then calls.mjs
+CALLS  1,204 call links between declarations, 310 of them from test files · 2 files changed since, so 37 links left out, by a best guess at which ones still hold: run calls.mjs to make them exact
 ```
 
-`calls.json` is `{ schema, at, leaves, indexer, projects, files, links }`. `files` is a list of `[path, hash]` with the content of each file when it was read, `links` has the rows above, `projects` the folders that were read, and `leaves` the version of the declarations. A build uses a link only when both of its files still have the same hash. An index is only right for the text it was made from.
+`calls.json` is `{ schema, at, leaves, indexer, projects, files, others, imports, unclear, links }`:
 
-`calls.mjs` reads the project of each TypeScript file: the nearest folder above it with a `tsconfig.json`. It exits 0 when there is nothing to do, such as no indexer, and 1 when the indexer fails or takes too long (`--timeout <seconds>`, 600 when left out). A failure leaves the last calls.json as it was.
+| key | meaning |
+|---|---|
+| `leaves` | the version of the declarations |
+| `projects` | `[folder, hash of its tsconfig.json]` for each folder that was read |
+| `files` | `[path, hash]` for each file the links come from, with the content it had then |
+| `others` | `[path, hash]` for the TypeScript files on the map that the index lacks, and for other code that `files` import. The hash is `null` for a file that was edited while the indexer ran |
+| `imports` | `[path, [paths]]`: what each of `files` imported |
+| `unclear` | paths of files with a use left out because the name could mean more than one declaration |
+| `links` | the rows above |
+
+A build uses a link only when both of its files, and every `tsconfig.json`, still have the same hash. A link between two files that don't import each other directly goes through something in between, such as an `index.ts` that exports names again. It is used only when no file that the first one imports has changed. This is a best effort: a change further away can still leave a link that no longer holds, or one that is missing. Running `calls.mjs` again is what makes the links exact.
+
+`calls.mjs` reads the project of each TypeScript file: the nearest folder above it with a `tsconfig.json`. The indexer runs only when one of the hashes, the list of files or the list of projects changed since. `--force` runs it anyway, which is worth it after installing packages. It exits 0 when there is nothing to do, such as no indexer, and 1 when the indexer fails, takes too long (`--timeout <seconds>`, 600 when left out) or reads nothing in one of the projects. A failure leaves the last calls.json as it was.
+
+The indexer is looked for on `PATH`. A copy in the project's own `node_modules/.bin` is used only with `--project-indexer`, which is for a person to pass: the project decides what that program is. Unattended mode refuses the flag, and a copy that git keeps in the project is never run.
 
 ## nodes
 

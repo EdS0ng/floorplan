@@ -9,10 +9,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { spawnSync } from 'node:child_process';
 import { SKILL, lib, makeProject, run, scanAndBuild, readGraph, cleanup } from './helpers.mjs';
 
-const { startScript } = await lib('common.mjs');
-const { LIMITS, NEVER_QUOTE } = await import(new URL('../skills/floorplan/assets/source.mjs', import.meta.url));
+const { startScript } = await lib('program.mjs');
+const { LIMITS, NEVER_QUOTE, isPrivate, readSource } = await import(new URL('../skills/floorplan/assets/source.mjs', import.meta.url));
 const { policyFor, scriptBlocks } = await import(new URL('../skills/floorplan/assets/page-safety.mjs', import.meta.url));
 const UI = fs.readFileSync(path.join(SKILL, 'assets', 'ui', '27-code.js'), 'utf8');
 
@@ -170,7 +171,6 @@ test('a link is followed only to another file the map lists', async (t) => {
 });
 
 test('a graph.json someone wrote a path into gets nothing outside the project either', async () => {
-  const { readSource } = await import(new URL('../skills/floorplan/assets/source.mjs', import.meta.url));
   const out = path.relative(shop, path.join(outsideDir, 'private.ts')).replace(/\\/g, '/');
   const g = { meta: graph.meta, files: [{ p: out }, { p: 'web' }, { p: 'web/../web/kite.ts' }] };
   const ask = (p) => readSource(shop, g, new URLSearchParams({ path: p }));
@@ -187,6 +187,83 @@ test('a file named for secrets is on the map and is not shown; the worksheets us
   const describe = fs.readFileSync(path.join(SKILL, 'scripts', 'describe.mjs'), 'utf8');
   assert.match(describe, /import \{ NEVER_QUOTE \} from '\.\.\/assets\/source\.mjs';/);
   assert.doesNotMatch(describe, /const NEVER_QUOTE/);
+});
+
+test('settings files, sign-ins and key files the worksheets’ rule doesn’t name are not sent either', async () => {
+  const names = ['.envrc', 'prod.env', '.env-production', 'a/.dev.vars', '.yarnrc.yml', '.aws/credentials', '.git-credentials', '.htpasswd', 'terraform.tfstate', 'infra/terraform.tfstate.backup', 'config/database.yml',
+    'appsettings.Production.json', 'appsettings.json', 'local.settings.json', 'docker-compose.yml', 'docker-compose.prod.yaml', 'compose.yaml', 'keys/gcp-key.json', 'keys/x-firebase-adminsdk-y.json', 'Prod.ENV', 'home/.ssh/config'];
+  assert.deepEqual(names.filter((n) => !isPrivate(n)), []);
+  // the names of Health's own list of credential files (scripts/lib/health.mjs)
+  const health = fs.readFileSync(path.join(SKILL, 'scripts', 'lib', 'health.mjs'), 'utf8');
+  assert.ok(health.includes(String.raw`/\.(pem|key|p12|pfx|jks|keystore)$|^id_(rsa|dsa|ecdsa|ed25519)$|service[-_]?account.*\.json$|^credentials?\.json$|firebase-adminsdk.*\.json$|^client_secret.*\.json$|-key\.json$/i`), 'Health looks for other names now: add them to NEVER_SENT in assets/source.mjs');
+  assert.deepEqual(['a.pem', 'a.key', 'a.p12', 'a.pfx', 'a.jks', 'a.keystore', 'id_rsa', 'id_ed25519', 'my-service_account-2.json', 'credential.json', 'x-firebase-adminsdk.json', 'client_secret_1.json', 'gcp-key.json'].filter((n) => !isPrivate(`keys/${n}`)), []);
+  // ordinary code and settings are
+  assert.deepEqual(['src/env.ts', 'src/environment.ts', 'src/credentials.ts', 'src/database.ts', 'src/key.ts', 'src/compose.ts', 'src/application.ts', 'server/settings.json', 'package.json', 'tsconfig.json', 'src/keys.json', 'vars.ts'].filter(isPrivate), []);
+  // and the server goes by it
+  const g = { meta: graph.meta, files: names.map((p) => ({ p })) };
+  for (const p of names) assert.deepEqual(readSource(shop, g, new URLSearchParams({ path: p })), { status: 403, body: { error: 'secret' } }, p);
+});
+
+test('a file in which Health found a password is not sent, by its own name or through a link', async (t) => {
+  // made here, so nothing that looks like a key is in this repo
+  const key = ['AKIA', 'Q7ZT5XN2VRB8KW4M'].join(''), root = makeProject({ 'package.json': '{}', 'web/pay.ts': `export const id = '${key}';\n`, 'web/ok.ts': 'export const ok = 1;\n', 'web/link.ts': 'export const link = 1;\n' }, { arch: { ...ARCH, nodes: NODES.slice(0, 2) } });
+  try {
+    scanAndBuild(root);
+    const g = readGraph(root), ask = (p) => { const { status, body } = readSource(root, g, new URLSearchParams({ path: p })); return [status, body.error]; };
+    assert.ok(g.health.issues.some((i) => i.kind === 'secret' && i.locations.some((l) => l.file === 'web/pay.ts')), 'Health finds it');
+    assert.deepEqual([ask('web/pay.ts'), ask('web/ok.ts')], [[403, 'secret'], [200, undefined]]);
+    fs.rmSync(path.join(root, 'web/link.ts'));
+    try { fs.symlinkSync('pay.ts', path.join(root, 'web/link.ts')); } catch (e) { return t.skip(`no symlinks here: ${e.code}`); }
+    assert.deepEqual(ask('web/link.ts'), [403, 'secret']);
+  } finally { cleanup(root); }
+});
+
+/** Runs `swap` between the check of a path and the reading of the file, or with `early` in the middle of the check. */
+function askWhile(swap, p, early = false) {
+  const { openSync, readFileSync, lstatSync } = fs;
+  let done = false;
+  const first = (fn) => function (...args) { if (!done) { done = true; swap(); } return fn.apply(this, args); };
+  if (early) fs.lstatSync = first(lstatSync); else { fs.openSync = first(openSync); fs.readFileSync = first(readFileSync); }
+  try { return readSource(shop, graph, new URLSearchParams({ path: p })); } finally { Object.assign(fs, { openSync, readFileSync, lstatSync }); }
+}
+
+test('a file that becomes a link to somewhere else after it was checked is not followed', (t) => {
+  const at = path.join(shop, 'web/twin.ts'), folder = path.join(shop, 'web'), kept = path.join(shop, 'web-kept');
+  try { fs.symlinkSync('x', path.join(outsideDir, 'try')); } catch (e) { return t.skip(`no symlinks here: ${e.code}`); }
+  const gone = { status: 404, body: { error: 'gone' } };
+  try {
+    assert.deepEqual(askWhile(() => { fs.rmSync(at); fs.symlinkSync(path.join(outsideDir, 'private.ts'), at); }, 'web/twin.ts'), gone);
+    // another file in its place
+    fs.rmSync(at); fs.writeFileSync(at, FILES['web/twin.ts']);
+    assert.deepEqual(askWhile(() => { fs.writeFileSync(`${at}.new`, 'export const other = 1;\n'); fs.renameSync(`${at}.new`, at); }, 'web/twin.ts'), gone);
+    // the folder it is in becomes the link, so the last part of the path is a real file
+    fs.writeFileSync(path.join(outsideDir, 'twin.ts'), 'private notes\n');
+    for (const early of [false, true]) {
+      assert.deepEqual(askWhile(() => { fs.renameSync(folder, kept); fs.symlinkSync(outsideDir, folder, 'dir'); }, 'web/twin.ts', early), gone, `early: ${early}`);
+      fs.rmSync(folder); fs.renameSync(kept, folder);
+    }
+  } finally {
+    if (fs.existsSync(kept)) { fs.rmSync(folder, { force: true }); fs.renameSync(kept, folder); }
+    fs.rmSync(at, { force: true }); fs.writeFileSync(at, FILES['web/twin.ts']);
+  }
+  assert.equal(readSource(shop, graph, new URLSearchParams({ path: 'web/twin.ts' })).status, 200);
+});
+
+test('a pipe at the path is no file, and does not hold up the server', { skip: process.platform === 'win32' && 'no named pipes in folders' }, () => {
+  // in a process of its own, which can be stopped if it waits for a writer that never comes
+  const root = makeProject({ 'a.ts': 'export const a = 1;\n' });
+  const code = `import fs from 'node:fs'; import path from 'node:path'; import { execFileSync } from 'node:child_process'; import { readSource } from ${JSON.stringify(new URL('../skills/floorplan/assets/source.mjs', import.meta.url).href)};
+    const root = ${JSON.stringify(root)}, at = path.join(root, 'a.ts'), { openSync, readFileSync } = fs;
+    const swap = () => { fs.openSync = openSync; fs.readFileSync = readFileSync; fs.rmSync(at); execFileSync('mkfifo', [at]); };
+    fs.openSync = (...a) => { swap(); return openSync(...a); }; fs.readFileSync = (...a) => { swap(); return readFileSync(...a); };
+    const ask = () => readSource(root, { meta: { model: {} }, files: [{ p: 'a.ts' }] }, new URLSearchParams({ path: 'a.ts' }));
+    console.log(JSON.stringify([ask(), ask()]));`;
+  try {
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+    assert.equal(r.signal, null, 'it waited');
+    const gone = { status: 404, body: { error: 'gone' } };
+    assert.deepEqual(JSON.parse(r.stdout), [gone, gone], r.stderr);
+  } finally { cleanup(root); }
 });
 
 test('a file that is binary, too big, or not there any more', async () => {

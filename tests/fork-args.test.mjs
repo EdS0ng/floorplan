@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { SKILL, lib, makeProject, scanAndBuild, readGraph, cleanup } from './helpers.mjs';
 
 const { parseArgs, SWITCHES } = await lib('common.mjs');
-const ON_OFF = ['json', 'unattended', 'graph-only', 'no-build', 'no-claude-md', 'claude-md', 'no-open', 'check', 'artifact', 'all', 'include-worktrees', 'from-code'];
+const ON_OFF = ['json', 'unattended', 'graph-only', 'no-build', 'no-claude-md', 'claude-md', 'no-open', 'check', 'artifact', 'all', 'include-worktrees', 'from-code', 'force', 'project-indexer'];
 const WITH_VALUE = ['arch', 'scan', 'out', 'agent', 'plan', 'base', 'days', 'max-files', 'max-file-kb', 'port', 'timeout', 'engine', 'model', 'claude', 'codex', 'editor'];
 
 for (const flag of ON_OFF) {

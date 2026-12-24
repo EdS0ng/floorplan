@@ -132,7 +132,7 @@
 
   "procedures": {
     "call_links": [
-      { "id": "calls", "about": "Optional: adds call links to a map with lanes, when scip-typescript is already installed, and builds the map again. Without it, or on another map, the script says why call links are off, and nothing changes. A failure leaves the map as it was.", "run": "calls.mjs", "args": ["--json"], "save": "calls", "allowFailure": true, "when": [{ "path": "build.ok", "op": "equals", "value": true }] }
+      { "id": "calls", "about": "Optional: adds call links to a map with lanes, when scip-typescript is installed on this computer (on PATH), and builds the map again. The indexer runs only when a file changed since the last run, so running this step twice costs one more build. A copy in the project's own node_modules is never run here. Without an indexer, or on another map, the script says why call links are off, and nothing changes. A failure leaves the map as it was.", "run": "calls.mjs", "args": ["--json"], "save": "calls", "allowFailure": true, "when": [{ "path": "build.ok", "op": "equals", "value": true }] }
     ],
     "describe": [
       {

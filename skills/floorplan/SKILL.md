@@ -63,7 +63,7 @@ Do only what NEXT asks:
 - run describe.mjs (step 6), which now only produces worksheets for the new and flagged items;
 - check module summaries and flows if the change was large.
 
-When the `CALLS` line says that files changed since, their call links are left out. Run calls.mjs again (step 5) once the rest is done.
+When the `CALLS` line says that something changed since, it left out call links that may no longer hold, and that is a best guess. Run calls.mjs again (step 5) once the rest is done: only that makes the links exact.
 
 A typical refresh after a few hours of work is a handful of worksheet entries. Then mark recent work (step 7), and show it and report (step 8). Always show it, even when nothing changed: the user asked to see their floorplan.
 
@@ -130,7 +130,7 @@ The codebase root is the argument if one was given, otherwise the current direct
 
    **Call links, optional.** On a map with `lanes` and TypeScript, the map can also show which function, method or class each declaration uses. This needs `scip-typescript`, which is not part of this skill:
    `node ${CLAUDE_SKILL_DIR}/scripts/calls.mjs <root>`
-   It runs the indexer when it is already installed, saves the links and builds the map again. The `CALLS` line of the build says how many links there are, or why call links are off. When the indexer isn't installed, calls.mjs names the command that installs it. Pass that on to the user, and don't install it yourself unless they ask. The rest of the map doesn't need it.
+   It runs the indexer when it is installed on this computer (on `PATH`) and a file changed since the last run, saves the links and builds the map again. The `CALLS` line of the build says how many links there are, or why call links are off. When the indexer isn't installed, calls.mjs names the command that installs it. Pass that on to the user, and don't install it yourself unless they ask. When it says that the only copy is in the project itself, pass that on too. Never add `--project-indexer` on your own: it runs a program that the project chose, so only the user can ask for it, by name. The rest of the map doesn't need it.
 
    **A note for future sessions, only if the user wants one.** In Claude Code, the build can keep a short marked block in the project's `CLAUDE.local.md`, Claude Code's personal, uncommitted project notes, which load at session start like CLAUDE.md. The block tells future Claude Code sessions here that the map exists and how to look things up in it with `floorplan/query.mjs`, so they start from the map instead of searching the code from scratch. Because it changes how later sessions work, the build never adds it on its own: it reports `CLAUDE.LOCAL.MD  not added`, and you offer it in your report (step 8). Only when the user says yes, run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs <root> --claude-md`. Once the block exists, every build keeps it current. The build adds `CLAUDE.local.md` to the repo's local ignore list (`.git/info/exclude`, not `.gitignore`), rewrites only its own block, and moves the block out of `CLAUDE.md` if an older version put it there. To remove it, the user deletes the block, or puts `<!-- floorplan:off -->` in CLAUDE.local.md to keep it from coming back. Under Codex the build skips this: Codex has no personal, uncommitted notes file (AGENTS.md is shared with the team), so don't add one there either.
 
