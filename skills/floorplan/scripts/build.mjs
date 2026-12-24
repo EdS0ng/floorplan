@@ -24,6 +24,7 @@ import { attachTests, splitTestLinks } from './lib/tests.mjs'; // fp2
 import { foldDelta, withDeltaTask, writeGraphOnly } from './lib/delta.mjs'; // fp2
 import { foldPlans } from './lib/plans.mjs'; // fp2
 import { prepareLeaves } from './lib/graph-leaves.mjs'; // fp2
+import { prepareCalls } from './lib/graph-calls.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, '..');
@@ -258,6 +259,7 @@ const tests = attachTests({ arch, model, nodes, files: included, owner, edges: s
 tests.errors.forEach(err); tests.warnings.forEach(warn);
 // fp2: on a map with lanes, every declaration of a file and not only its exports (lib/graph-leaves.mjs)
 const leaves = await prepareLeaves({ model, scan, root, files: included, isTest: tests.is, scrub });
+const calls = prepareCalls({ model, scan, dir: outDir, files: included, rows: leaves.rows, isTest: tests.is }); // fp2: the links between them that calls.mjs found
 
 // ---------- endpoints ----------
 const resolveEndpoint = (ref, where) => {
@@ -541,7 +543,7 @@ for (const l of links.values()) byKind[l.k] = (byKind[l.k] || 0) + 1;
 if (leftOut.line) report.push(leftOut.line);
 report.push(`LINKS  ${[...links.values()].length} (${Object.entries(byKind).map(([k, v]) => `${k} ${v}`).join(', ')})`);
 report.push(...tests.report(links.values())); // fp2: the TESTS line, and each test file that was placed by a guess
-report.push(...leaves.report()); // fp2: the LEAVES line, on a map with lanes
+report.push(...leaves.report(), ...calls.report()); // fp2: the LEAVES and CALLS lines, on a map with lanes
 report.push(...fold.report); // fp2: the DELTA lines, only when there is a delta.json
 report.push(...planned.report); // fp2: the PLANS lines, only when there is a plan
 const describedFiles = included.filter((f) => fileDesc.get(f.path)?.d || f.desc).length;
@@ -568,7 +570,7 @@ const result = (extra) => ({
   links: { total: links.size, byKind },
   ...(tests.on ? { tests: tests.result(links.values()) } : {}), // fp2
   ...(planned.result ? { plans: planned.result } : {}), // fp2
-  ...(leaves.result() ? { leaves: leaves.result() } : {}), // fp2
+  ...(leaves.result() ? { leaves: leaves.result(), calls: calls.result() } : {}), // fp2
   descriptions: {
     files: { described: describedFiles, total: included.length },
     routes: { described: describedRoutes, total: routesIn.length },
@@ -599,7 +601,7 @@ const graph = {
   meta: {
     generatedAt: new Date().toISOString(), scanAt: scan.generatedAt, rootName: scan.rootName, root: scan.root,
     audience, agent,
-    ...(model.on ? { model: metaModel(model) } : {}), ...leaves.meta, // fp2
+    ...(model.on ? { model: metaModel(model) } : {}), ...leaves.meta, ...calls.meta, // fp2
     ...(editor.template ? { editor: editor.template } : {}),
     ...(scan.blueprint ? { blueprint: { source: scan.blueprint.source, stack: scan.blueprint.stack, assumptions: scan.blueprint.assumptions } } : {}),
     repos: scan.repos.map(({ path: p, name, branch, head, remote }) => ({ path: p, name, branch, head, remote })),
@@ -634,6 +636,7 @@ const graph = {
     return { f: r.file, m: r.method, p: r.path, l: r.line, h: r.handler || null, name: d?.name || r.name || fallbackRouteName(r), d: d?.d || r.desc || r.doc || '', ...(d?.d || r.desc ? {} : { auto: true }), ...(d?.review ? { review: d.review } : {}), ...(r.doc ? { doc: r.doc } : {}), ...(r.access ? { access: r.access } : {}), ...(r.who ? { who: r.who } : {}), ...(r.publicBecause ? { publicBecause: r.publicBecause } : {}) };
   }),
   links: [...links.values()],
+  ...(calls.links ? { calls: calls.links } : {}), // fp2: apart from links, which stay imports and requests
   flows: outFlows,
   tour: outTour,
   ...(outRecent?.items.length ? { recent: outRecent } : {}),
@@ -678,7 +681,7 @@ const FONT_RANGES = {
 const fontCss = [['Inter', 'inter'], ['JetBrains Mono', 'jetbrains-mono']].flatMap(([family, file]) => Object.entries(FONT_RANGES).map(([subset, range]) =>
   `@font-face{font-family:"${family}";font-style:normal;font-display:swap;font-weight:100 900;unicode-range:${range};src:url(data:font/woff2;base64,${fs.readFileSync(path.join(vendor, 'fonts', `${file}-${subset}-wght-normal.woff2`)).toString('base64')}) format("woff2")}`)).join('\n');
 const graphQuery = fs.readFileSync(path.join(SKILL_DIR, 'assets', 'graph-query.js'), 'utf8')
-  + ['model-ext.js', 'leaves-ext.js'].map((n) => `\n${fs.readFileSync(path.join(SKILL_DIR, 'assets', n), 'utf8')}`).join(''); // fp2: the bands and the leaves, for the page and query.mjs
+  + ['model-ext.js', 'leaves-ext.js', 'calls-ext.js'].map((n) => `\n${fs.readFileSync(path.join(SKILL_DIR, 'assets', n), 'utf8')}`).join(''); // fp2: the bands, the leaves and the call links, for the page and query.mjs
 // Code goes in through scriptCode and the map's data through scriptJson (assets/page-safety.mjs), and the data
 // goes in last, so nothing in it can be taken for one of the page's own placeholders.
 const page = (g) => template

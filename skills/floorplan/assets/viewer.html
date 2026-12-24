@@ -855,6 +855,7 @@ let recentShown = !!store.get('recent-hl', true);
 const setRecentShown = (on) => { recentShown = on; store.set('recent-hl', on); document.body.classList.toggle('no-recent', !on); };
 document.body.classList.toggle('no-recent', !recentShown);
 const Leaf = floorplanLeaves(); // fp2: reads the declarations in f.s (assets/leaves-ext.js)
+const Calls = floorplanCalls(G); // fp2: reads the links between them (assets/calls-ext.js)
 const symOf = (item) => { const m = /^s:(.*)#(\d+)$/.exec(item); const f = files.get(m[1]); return { f, s: f.s[+m[2]] }; };
 function humanize(s) { s = s.replace(/[_\-.]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
 
@@ -998,6 +999,7 @@ function buildView(container) {
     else if (pa.item && pb.outside) add(pa.item, conn('out', pb.outside), l);
     else if (pa.outside && pb.item) add(conn('in', pa.outside), pb.item, l);
   }
+  if (isFile && technical() && state.kinds.call) Calls.draw(container.slice(2), { has: (x) => ctx.vis.has(x), outside: (p) => project('f:' + p, ctx)?.outside, conn, add }); // fp2
   const edges = [...agg.values()];
   let hidden = 0;
   if (isFile && visible.length > 22) {
@@ -1602,6 +1604,7 @@ function renderCrumbs() {
 }
 function renderLegend(view) {
   const total = {}; for (const l of G.links) total[l.k] = (total[l.k] || 0) + 1;
+  if (Calls.on && technical()) total.call = (total.call || 0) + 1; // fp2: a switch for the call links
   const here = {}; for (const e of view.edges) here[e.k] = (here[e.k] || 0) + 1;
   const L = $('#legend'); L.innerHTML = '<div class="lh">Show connections</div>';
   const techRow = () => { const lab = document.createElement('label'); lab.className = 'tech' + (technical() ? '' : ' off'); lab.innerHTML = `<input type="checkbox" ${technical() ? 'checked' : ''}><span>Show technical detail</span><span class="tog" style="margin-left:auto"></span>`; lab.querySelector('input').onchange = (ev) => setTechnical(ev.target.checked); return lab; };

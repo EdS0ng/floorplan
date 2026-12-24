@@ -4,6 +4,7 @@ description: "Draw a floorplan of an app's codebase (one repo or several side by
 argument-hint: "[path-to-codebase-root] [--refresh]"
 allowed-tools:
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/build.mjs *)
+  - Bash(node ${CLAUDE_SKILL_DIR}/scripts/calls.mjs *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/delta.mjs *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/describe.mjs *)
   - Bash(node ${CLAUDE_SKILL_DIR}/scripts/open.mjs *)
@@ -61,6 +62,8 @@ Do only what NEXT asks:
 - give new directories that landed in "unassigned" a home: a glob on the module that owns them, or a new module or domain (see [references/choosing-boundaries.md](references/choosing-boundaries.md));
 - run describe.mjs (step 6), which now only produces worksheets for the new and flagged items;
 - check module summaries and flows if the change was large.
+
+When the `CALLS` line says that files changed since, their call links are left out. Run calls.mjs again (step 5) once the rest is done.
 
 A typical refresh after a few hours of work is a handful of worksheet entries. Then mark recent work (step 7), and show it and report (step 8). Always show it, even when nothing changed: the user asked to see their floorplan.
 
@@ -124,6 +127,10 @@ The codebase root is the argument if one was given, otherwise the current direct
    **Read the `TESTS` lines.** The first counts the test files that found a module. The ones below it name each test whose module was guessed from its imports or its folder (up to 200; the last line says where the rest are), with the module it went to. The ones marked `weak` come first: their module owns under half of the files the test imports, so check those. When one is wrong, name that file in the right module's `paths`. When a test file shows up as a card, add its name to `tests.patterns`. When the `tests by folder name only` line names a folder of product code, add it to `tests.exclude`.
 
    **What git keeps.** With `"git": "authored"`, `floorplan/` holds its own `.gitignore` that lets git see the files people write (`architecture.json`, `descriptions/*.json`, `plans/*.json`, `custom-flows.json`, `health-dismissed.json` and the `.gitignore` itself) and ignores everything generated, and `recent-work.json`. The build says so: `GIT  floorplan/ leaves its authored files for git to track`. Floorplan never commits them, and neither do you unless the user asks: they show up in `git status` for the user to commit with their code. When the root is a plain folder holding several repos, no repo contains `floorplan/`, so there's nothing to commit. Without the `git` key the folder ignores itself, and the line reads `GIT  floorplan/ is kept out of git (it ignores itself)`. Leave the key out when the user wants the map kept to themselves. A line that starts with `GIT  !` is a warning. Check first whether it says that the `git` key is missing from architecture.json. If so, put the key back and build again. Never run or suggest `git rm -r --cached` on the folder of a map kept in git, unless the user wants to stop keeping it there. When the key isn't what's missing, git tracks files there that it shouldn't, and the line gives the command that untracks them: pass it on to the user rather than running it.
+
+   **Call links, optional.** On a map with `lanes` and TypeScript, the map can also show which function, method or class each declaration uses. This needs `scip-typescript`, which is not part of this skill:
+   `node ${CLAUDE_SKILL_DIR}/scripts/calls.mjs <root>`
+   It runs the indexer when it is already installed, saves the links and builds the map again. The `CALLS` line of the build says how many links there are, or why call links are off. When the indexer isn't installed, calls.mjs names the command that installs it. Pass that on to the user, and don't install it yourself unless they ask. The rest of the map doesn't need it.
 
    **A note for future sessions, only if the user wants one.** In Claude Code, the build can keep a short marked block in the project's `CLAUDE.local.md`, Claude Code's personal, uncommitted project notes, which load at session start like CLAUDE.md. The block tells future Claude Code sessions here that the map exists and how to look things up in it with `floorplan/query.mjs`, so they start from the map instead of searching the code from scratch. Because it changes how later sessions work, the build never adds it on its own: it reports `CLAUDE.LOCAL.MD  not added`, and you offer it in your report (step 8). Only when the user says yes, run `node ${CLAUDE_SKILL_DIR}/scripts/build.mjs <root> --claude-md`. Once the block exists, every build keeps it current. The build adds `CLAUDE.local.md` to the repo's local ignore list (`.git/info/exclude`, not `.gitignore`), rewrites only its own block, and moves the block out of `CLAUDE.md` if an older version put it there. To remove it, the user deletes the block, or puts `<!-- floorplan:off -->` in CLAUDE.local.md to keep it from coming back. Under Codex the build skips this: Codex has no personal, uncommitted notes file (AGENTS.md is shared with the team), so don't add one there either.
 

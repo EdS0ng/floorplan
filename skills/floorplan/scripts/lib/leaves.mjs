@@ -59,7 +59,7 @@ const MAX_DEPTH = 64;
 const MAX_NAME = 300;
 
 const VENDOR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'vendor', 'tree-sitter');
-const hash = (s) => createHash('sha1').update(s).digest('hex').slice(0, 12); // the one scan.mjs uses for h and sig
+export const hash = (s) => createHash('sha1').update(s).digest('hex').slice(0, 12); // the one scan.mjs uses for h and sig
 
 // ---------- the parser ----------
 const runtime = { printErr() {} }; // the runtime puts its memory (HEAPU8) on this object

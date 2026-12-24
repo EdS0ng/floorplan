@@ -10,7 +10,7 @@ import { SKILL, lib, makeProject, scanAndBuild, readGraph, cleanup } from './hel
 
 const { parseArgs, SWITCHES } = await lib('common.mjs');
 const ON_OFF = ['json', 'unattended', 'graph-only', 'no-build', 'no-claude-md', 'claude-md', 'no-open', 'check', 'artifact', 'all', 'include-worktrees', 'from-code'];
-const WITH_VALUE = ['arch', 'scan', 'out', 'agent', 'plan', 'base', 'days', 'max-files', 'max-file-kb', 'port', 'engine', 'model', 'claude', 'codex', 'editor'];
+const WITH_VALUE = ['arch', 'scan', 'out', 'agent', 'plan', 'base', 'days', 'max-files', 'max-file-kb', 'port', 'timeout', 'engine', 'model', 'claude', 'codex', 'editor'];
 
 for (const flag of ON_OFF) {
   test(`--${flag} leaves the folder after it to be the root`, () => {

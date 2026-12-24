@@ -19,6 +19,7 @@ import { describedSince, isUnbuiltClone, lostKey } from './lib/tracked.mjs'; // 
 import { testLines } from './lib/tests.mjs'; // fp2
 import { maskSecrets } from './lib/health.mjs'; // fp2
 import { exportsIn, isLeaf, leafReport, rowsOf } from './lib/graph-leaves.mjs'; // fp2
+import { callReport } from './lib/graph-calls.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = parseArgs(process.argv.slice(2));
@@ -245,7 +246,7 @@ if (byDir.size) {
 }
 L.push('');
 L.push('BUILD');
-const testReport = new Set([...testLines(buildOut), ...leafReport(buildOut)]); // fp2: every TESTS and LEAVES line is passed on, and the other lines up to 40
+const testReport = new Set([...testLines(buildOut), ...leafReport(buildOut), ...callReport(buildOut)]); // fp2: every TESTS, LEAVES and CALLS line is passed on, and the other lines up to 40
 let others = 0;
 L.push(buildOut.split('\n').filter((l) => testReport.has(l) || l.startsWith('GIT  !') || (/^(✗|!|  - |ASSIGNMENT|  unassigned|    |DELTA|DESCRIPTIONS|  Run describe|✓)/.test(l) && others++ < 40)).join('\n')); // fp2: testReport, GIT  !, DELTA
 L.push('');

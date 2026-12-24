@@ -93,7 +93,8 @@
           "onFail": [{ "id": "plain-language-undone", "run": "build.mjs", "args": ["--json"], "save": "build" }]
         },
         { "id": "describe", "use": "describe" },
-        { "id": "recent-work", "use": "recent_work" }
+        { "id": "recent-work", "use": "recent_work" },
+        { "id": "call-links", "use": "call_links" }
       ],
       "done": [
         { "path": "build.ok", "op": "equals", "value": true },
@@ -120,7 +121,8 @@
             "review_structure": "review_structure",
             "recent_work": "recent_work"
           }
-        }
+        },
+        { "id": "call-links", "use": "call_links" }
       ],
       "done": [
         { "path": "build.ok", "op": "equals", "value": true }
@@ -129,6 +131,9 @@
   },
 
   "procedures": {
+    "call_links": [
+      { "id": "calls", "about": "Optional: adds call links to a map with lanes, when scip-typescript is already installed, and builds the map again. Without it, or on another map, the script says why call links are off, and nothing changes. A failure leaves the map as it was.", "run": "calls.mjs", "args": ["--json"], "save": "calls", "allowFailure": true, "when": [{ "path": "build.ok", "op": "equals", "value": true }] }
+    ],
     "describe": [
       {
         "id": "describe-all",

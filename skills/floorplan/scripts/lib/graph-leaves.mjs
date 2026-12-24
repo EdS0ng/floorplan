@@ -178,9 +178,9 @@ export async function prepareLeaves({ model, scan, root, files, isTest, scrub })
   };
 }
 
-/** The LEAVES lines of a build's report: that line, and the ones under it. */
-export function leafReport(report) {
-  const lines = String(report).split('\n'), at = lines.findIndex((l) => l.startsWith('LEAVES '));
+/** The LEAVES lines of a build's report: that line, and the ones under it. Another `head` gives another line's. */
+export function leafReport(report, head = 'LEAVES ') {
+  const lines = String(report).split('\n'), at = lines.findIndex((l) => l.startsWith(head));
   if (at < 0) return [];
   const end = lines.findIndex((l, i) => i > at && !l.startsWith('  '));
   return lines.slice(at, end < 0 ? undefined : end);

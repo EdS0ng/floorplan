@@ -2,7 +2,7 @@
 
 `floorplan/architecture.json` describes the structure: systems, domains, modules, outside services, flows. How to choose them is in [choosing-boundaries.md](choosing-boundaries.md). Names and descriptions for individual files and routes go in `floorplan/descriptions/*.json` instead (see [writing-descriptions.md](writing-descriptions.md)). They're kept separate so parallel agents can write them without conflicts. `build.mjs` checks both against the scan and reports problems by field.
 
-Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#tests) · [declarations](#declarations) · [nodes](#nodes) · [lane, role and level](#lane-role-and-level) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Change plans](#change-plans) · [Full example](#full-example)
+Contents: [Top level](#top-level) · [git](#git) · [lanes](#lanes) · [tests](#tests) · [declarations](#declarations) · [call links](#call-links) · [nodes](#nodes) · [lane, role and level](#lane-role-and-level) · [Assignment rules](#how-files-get-assigned) · [edges](#edges) · [annotations](#annotations) · [flows](#flows) · [Recent work](#recent-work) · [Change plans](#change-plans) · [Full example](#full-example)
 
 ## Top level
 
@@ -115,6 +115,43 @@ A file without declarations has rows of the first five slots, one per export. Th
 ```
 LEAVES  412 declarations in 58 files, 96 test blocks among them · 6 lines of code outside declarations and imports, tests not counted
 ```
+
+## call links
+
+On a map with lanes, `calls.mjs` finds which declaration uses which, for TypeScript and TSX. It has `scip-typescript` read the code, when that is installed, and saves the links in `floorplan/.cache/calls.json`. There is nothing to write for this in architecture.json.
+
+A link starts at the innermost [declaration](#declarations) of any kind around the place where a name is used, test blocks included. It ends at the function, method or class with that name. Any use counts: a call, a component in JSX, a function passed on as a value, a class named as a type. There is no link for a property, a constant that holds no function, a member of an interface, a default export without a name, a declaration's use of itself, or a name in another package.
+
+The page draws the links of a file on its board with technical detail on, and lists them in the side panel of a declaration as "Called from", "Calls" and "Called from tests". Lines from tests are not drawn. A board gets at most 100 lines between cards, for at most 40 declarations, those with the most links first. `query.mjs show <declaration>` returns `callers` and `callees`, each with a `count`.
+
+In `graph.json`, `calls` holds one row per link. It is not part of `links`, and is there only when call links are on:
+
+```
+[from path, from index, to path, to index, count]
+```
+
+An index is the place of the declaration in the file's `s`, so `s:<path>#<index>` is its id. `count` is how often the first uses the second.
+
+`meta.calls` is `{ "on": false, "why": … }` without them. `why` is `none` (no calls.json), `no-typescript`, `version` (made by another version of floorplan) or `unreadable`. With them it has:
+
+| key | meaning |
+|---|---|
+| `on`, `at` | `true`, and when the code was read |
+| `indexer` | `{ name, version }` |
+| `count`, `fromTests` | the links on the map, and how many of them start in a test file |
+| `files` | the files that calls.json covers |
+| `stale` | `{ files, links }`: files that changed or went since then, and the links left out for it |
+| `notIndexed` | TypeScript files on the map that calls.json doesn't cover |
+
+The build prints the same, and `--json` has it as `calls`, with the paths in `staleFiles` and `notIndexedFiles`:
+
+```
+CALLS  1,204 call links between declarations, 310 of them from test files · 2 files changed since, so 37 links left out: run refresh.mjs, then calls.mjs
+```
+
+`calls.json` is `{ schema, at, leaves, indexer, projects, files, links }`. `files` is a list of `[path, hash]` with the content of each file when it was read, `links` has the rows above, `projects` the folders that were read, and `leaves` the version of the declarations. A build uses a link only when both of its files still have the same hash. An index is only right for the text it was made from.
+
+`calls.mjs` reads the project of each TypeScript file: the nearest folder above it with a `tsconfig.json`. It exits 0 when there is nothing to do, such as no indexer, and 1 when the indexer fails or takes too long (`--timeout <seconds>`, 600 when left out). A failure leaves the last calls.json as it was.
 
 ## nodes
 

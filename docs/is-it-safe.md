@@ -30,6 +30,7 @@ Asking questions on the map runs Claude Code or Codex, which talk to Anthropic o
 |---|---|---|
 | `git` | scan | Read-only: which files are tracked, the current branch and commit, what changed since the last map |
 | `git worktree` | `delta.mjs` | Checking out an earlier commit in the system's temp folder, to compare its map with today's, and removing that checkout at the end, also from git's own list of checkouts. No hooks run for it. Your own checkout and branches are left alone |
+| `scip-typescript` | `calls.mjs` | Reading your TypeScript code to find which function uses which. It is not part of Floorplan, and Floorplan never downloads or installs it. It runs only when it is already in your project's `node_modules/.bin` or on your `PATH`, and only when you, an agent or your own tooling runs `calls.mjs`. No other script starts it. A copy that git keeps in the project itself is not run, so cloning a repo is not enough to have its program run |
 | `where` (Windows) or `which` | starting the map's server | Finding the Claude Code or Codex CLI |
 | `claude` or `codex` | when you ask a question on the map | Answering it, read-only: `claude -p` limited to reading files and Floorplan's lookup script, or `codex exec --sandbox read-only` |
 | `node` | throughout | Running Floorplan's own scripts |
@@ -39,7 +40,7 @@ Each is started directly with its arguments, never as a command line for a shell
 
 ### What runs without asking
 
-In Claude Code, while the skill is in use, it pre-approves one kind of command: `node` running one of its own scripts, each named exactly (`scripts/build.mjs`, `delta.mjs`, `describe.mjs`, `open.mjs`, `plan.mjs`, `recent.mjs`, `refresh.mjs`, `scan.mjs` and `status.mjs`). None of them writes anywhere but the places named above; what `delta.mjs` does with git is in the table. That list is fixed by the tests below. Anything else Claude does asks according to your permission settings, as usual. Codex asks according to your approval settings.
+In Claude Code, while the skill is in use, it pre-approves one kind of command: `node` running one of its own scripts, each named exactly (`scripts/build.mjs`, `calls.mjs`, `delta.mjs`, `describe.mjs`, `open.mjs`, `plan.mjs`, `recent.mjs`, `refresh.mjs`, `scan.mjs` and `status.mjs`). None of them writes anywhere but the places named above; what `delta.mjs` does with git is in the table, and so is the one program that `calls.mjs` can start. That program is not Floorplan's, and it runs without a question too: if you don't want that, don't have `scip-typescript` installed.<!-- fp2 4.4 --> That list is fixed by the tests below. Anything else Claude does asks according to your permission settings, as usual. Codex asks according to your approval settings.
 
 ### The workflow file
 

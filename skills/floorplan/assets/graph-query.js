@@ -12,6 +12,7 @@ function createGraphQuery(G) {
   for (const n of G.nodes) if (n.parent) { if (!kidsOf.has(n.parent)) kidsOf.set(n.parent, []); kidsOf.get(n.parent).push(n.id); }
 
   const leaf = floorplanLeaves(); // fp2: reads the declarations in f.s (leaves-ext.js, which build.mjs puts after this file)
+  const calls = floorplanCalls(G); // fp2: the links between them (calls-ext.js, put there too)
   /** fp2: a declaration's lines and whether other files can reach it, on a map that has them. */
   const leafOf = (s) => (leaf.is(s) ? { lines: [s[2], s[5]], exported: !!s[6] } : {});
   const nodeChain = (id) => { const out = []; let n = nodes.get(id); while (n) { out.push(n.id); n = n.parent ? nodes.get(n.parent) : null; } return out; };
@@ -139,6 +140,12 @@ function createGraphQuery(G) {
       const m = /^s:(.*)#(\d+)$/.exec(id); const f = files.get(m[1]); const s = f.s[+m[2]];
       res.file = { id: 'f:' + f.p, name: f.name };
       res.importedBy = G.links.filter((l) => l.b === 'f:' + f.p && (l.names || []).some((nm) => leaf.is(s) ? leaf.offers(s, nm) : nm === s[0] || (nm === 'default' && s[3]))).slice(0, 25).map((l) => brief(l.a)); // fp2: leaf
+      if (calls.on && leaf.is(s)) { // fp2: who refers to it and what it refers to, each with how often
+        for (const [key, list] of Object.entries(calls.of(id))) {
+          res[key] = list.slice(0, 40).map((c) => ({ ...brief(c.id), count: c.count, ...(c.test ? { test: true } : {}) }));
+          if (list.length > 40) res[key === 'callers' ? 'moreCallers' : 'moreCallees'] = list.length - 40;
+        }
+      }
     }
     return res;
   }

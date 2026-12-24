@@ -6,3 +6,5 @@
 *.woff2 binary
 # fp2: the vendored parser
 *.wasm binary
+# fp2: a SCIP index, for the tests of call links
+*.scip binary
