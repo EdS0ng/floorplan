@@ -259,7 +259,7 @@ for (const [nid, list] of byNode) {
 changed: ${f.review}`);
       if (f.doc) out.push(`doc: ${f.doc}`);
       const s = exportsIn(f.s); // fp2: of the declarations, only what the file exports
-      if (s.length) {
+      if (s.length) { // fp2: s for f.s, in these three lines
         const syms = s.slice(0, 12).map((s) => `${s[0]}${s[1] === 'function' ? '()' : ''}${s[4] ? ` (${s[4]})` : ''}`);
         out.push(`defines: ${syms.join('; ')}${s.length > 12 ? `; … +${s.length - 12}` : ''}`);
       }

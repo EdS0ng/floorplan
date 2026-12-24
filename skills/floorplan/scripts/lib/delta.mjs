@@ -22,7 +22,7 @@ import { compileGlob, globProblem, gitRun, readJsonFile } from './common.mjs';
 import { deriveLevels, effectiveRoles } from './model.mjs';
 import { outsideMap } from './tracked.mjs';
 import { splitTestLinks } from './tests.mjs';
-import { interfaceDiff, unsureOf } from './graph-leaves.mjs';
+import { interfaceDiff, isLeaf, unsureOf } from './graph-leaves.mjs';
 
 export const DELTA_SCHEMA = 'floorplan/delta@1';
 /** Altitudes, highest first. compareMaps takes the first one that matches. */
@@ -157,7 +157,7 @@ const NODE_FIELDS = ['parent', 'level', 'role', 'lane', 'kind'];
  * Compares two graphs of the same project and returns what changed:
  *   { altitude, why, warnings, lanes, nodes, links, files, tests, interfaces, touched }
  * `interfaces` holds the files whose exports changed and that another part imports: by name, and on a file with leaves
- * by signature too (interfaceDiff).
+ * by signature too (interfaceDiff). `warnings` names the edited files whose signatures could not be compared.
  * `base` and `head` are graph.json objects. `changes` is what changedFiles returned; without it a file counts as
  * edited when its content hash differs, and nothing is known about files that are not on the map.
  * `inferred` holds the ids of parts that are only taken to be new (inferBase): they are marked, and `why` says so.
@@ -197,7 +197,9 @@ export function compareMaps(baseGraph, headGraph, { changes = null, inferred = n
   const files = emptyFiles(), tests = emptyFiles(), interfaces = [];
   const renames = renamesOf(base, head, changes);
   const renamedFrom = new Set(renames.values());
-  const unsure = [unsureOf(baseGraph), unsureOf(headGraph)];
+  // signatures are compared only when both maps have declarations, and all of them for the file
+  const unsure = [unsureOf(baseGraph), unsureOf(headGraph)], bothRead = !!baseGraph.meta?.leaves && !!headGraph.meta?.leaves;
+  const byName = [], unread = []; // edited files whose signatures, or whose exports, were not compared
   const gitEdited = changes && new Set([...changes.edited, ...changes.renamed.filter((r) => r.edited).map((r) => r.to)]);
   /** The other parts that import a file, in one graph. */
   const users = (ix, p) => (ix.graph.links || []).filter((l) => l.k === 'import' && l.b === `f:${p}` && l.a.startsWith('f:') && !isTest(l.a.slice(2)))
@@ -210,14 +212,21 @@ export function compareMaps(baseGraph, headGraph, { changes = null, inferred = n
     const was = base.files.get(wasPath), from = { path: wasPath, node: was.n };
     if (was.n !== now.n) list.moved.push({ path: p, node: now.n, was: from });
     else if (wasPath !== p) list.renamed.push({ path: p, node: now.n, was: from });
-    if (gitEdited ? gitEdited.has(p) : was.h !== now.h) list.edited.push({ path: p, node: now.n });
-    if (test || was.tooLarge || now.tooLarge) continue; // a file too large to read has no known exports
-    const names = interfaceDiff(was, now, unsure[0].has(wasPath) || unsure[1].has(p));
+    const edited = gitEdited ? gitEdited.has(p) : was.h !== now.h;
+    if (edited) list.edited.push({ path: p, node: now.n });
+    if (test) continue;
+    const gap = unsure[0].has(wasPath) || unsure[1].has(p) || (!bothRead && [was, now].some((f) => f.s?.length && isLeaf(f.s[0])));
+    if (was.tooLarge || now.tooLarge) { if (edited) unread.push(p); continue; } // a file too large to read has no known exports
+    if (edited && gap) byName.push(p);
+    const names = interfaceDiff(was, now, gap || !bothRead);
     if (!names) continue;
     const usedBy = [...new Set([...users(base, wasPath), ...users(head, p)])].sort(byText);
     if (usedBy.length) interfaces.push({ path: p, node: now.n, ...names, usedBy });
   }
   for (const p of [...base.files.keys()].sort(byText)) if (!head.files.has(p) && !renamedFrom.has(p)) (isTest(p) ? tests : files).removed.push({ path: p, node: base.files.get(p).n });
+  const manyFiles = (list) => `${plural(list.length, 'edited file')} (${some(list, 10)})`;
+  if (byName.length) warnings.push(`Compared by the names of their exports only: ${manyFiles(byName)}. Their declarations are missing or incomplete on one side, so a changed signature there does not show.`);
+  if (unread.length) warnings.push(`Too large to read, so what they export was not compared: ${manyFiles(unread)}.`);
   // what git saw change that neither map holds: docs, config, a lock file
   const onMap = (p) => base.files.has(p) || head.files.has(p);
   files.offMap = !changes ? [] : [

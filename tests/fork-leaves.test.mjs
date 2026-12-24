@@ -6,9 +6,10 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { REPO, SKILL, lib, makeProject, run, readJson, writeJson, cleanup } from './helpers.mjs';
 
-const { LEAVES_VERSION, LEAF_KINDS, MAX_ANGLES, MAX_NESTING, SKIPPED, addLeaves, grammarOf, leafLines, loadGrammars, readLeaves } = await lib('leaves.mjs');
+const { LEAVES_VERSION, LEAF_KINDS, MAX_ANGLES, MAX_LEAVES, MAX_NESTING, SKIPPED, addLeaves, grammarOf, leafLines, loadGrammars, readLeaves } = await lib('leaves.mjs');
 const { extract } = await lib('extract.mjs');
 await loadGrammars(['typescript', 'tsx', 'python']);
 
@@ -18,6 +19,8 @@ const py = (src) => readLeaves(src, 'python');
 const brief = ({ leaves }) => leaves.map((l) => `${l.kind} ${l.name} ${l.line}-${l.end}${l.exported ? ' +' : ''}${l.as ? ` as ${l.as.join(',')}` : ''}`);
 const find = (r, name) => { const l = r.leaves.find((x) => x.name === name); assert.ok(l, `no leaf ${name}`); return l; };
 const sigOf = (src, name, read = ts) => find(read(src), name).sig;
+/** Files on disk under `root` the way a scan lists them, for addLeaves. */
+const listed = (root, paths) => paths.map((p) => ({ path: p, category: 'code', lang: p.endsWith('.py') ? 'python' : 'typescript', h: createHash('sha1').update(fs.readFileSync(path.join(root, p), 'utf8')).digest('hex').slice(0, 12) }));
 
 // ---------- the shop ----------
 const TILL = `#!/usr/bin/env node
@@ -140,15 +143,19 @@ test('TSX: a component is a function, also inside memo and forwardRef, and a map
   assert.equal(r.outside, 0);
 });
 
-test('Python: every kind of declaration, and a leading underscore means private', () => {
+test('Python: every kind of declaration; a leading underscore means private, and a value is private unless __all__ lists it', () => {
   const r = py(STOCK);
   assert.equal(r.partial, false);
   assert.deepEqual(brief(r), [
-    'const LIMIT 7-7 +', 'const _seen 8-8', 'function double 9-9 +', 'type Code 10-10 +',
+    'const LIMIT 7-7', 'const _seen 8-8', 'function double 9-9', 'type Code 10-10 +',
     'class Item 13-25 +', 'method Item.label 17-19 +', 'method Item.__len__ 21-22 +', 'method Item._hide 24-25',
     'function restock 28-29 +', 'function _count 32-34',
   ]);
   assert.equal(r.outside, 0);
+  const all = (list) => brief(py(`${list}\nLIMIT = 1\n_seen: set = set()\ndouble = lambda n: n\nlogger = make()\ndef sell(): pass\n`)).filter((l) => l.endsWith('+')).map((l) => l.split(' ')[1]);
+  assert.deepEqual(all(''), ['sell'], 'what the scan has always called an export');
+  assert.deepEqual(all('__all__ = ["LIMIT", \'_seen\']'), ['LIMIT', '_seen', 'sell']);
+  assert.deepEqual(all('__all__: list[str] = []\n__all__ += ["LIMIT"]\nif more:\n    __all__.extend(["double"])'), ['LIMIT', 'double', 'sell']);
 });
 
 test('Python: tests, nested classes, and what an if or a try declares', () => {
@@ -164,7 +171,7 @@ test('Python: tests, nested classes, and what an if or a try declares', () => {
     'class TestTill 1-3 +', 'test TestTill.test_open 2-2 +', 'method TestTill.helper 3-3 +',
     'class Drawer 4-5 +', 'test Drawer.test_shut 5-5 +',
     'class Till 6-9 +', 'class Till.Meta 7-8 +', 'method Till.Meta.name 8-8 +', 'method Till.test_run 9-9 +',
-    'test test_sale 10-10 +', 'const fast 14-14 +', 'const a 15-15 +', 'const b 15-15 +', 'const c 15-15 +', 'const d 15-15 +',
+    'test test_sale 10-10 +', 'const fast 14-14', 'const a 15-15', 'const b 15-15', 'const c 15-15', 'const d 15-15',
   ]);
   assert.equal(r.outside, 2, 'try: and except:');
 });
@@ -188,10 +195,30 @@ test('test blocks are named by their describe titles, in every form of the call'
   ].join('\n'));
   assert.deepEqual(brief(r), [
     'test till > opens 3-5', "test till > drawer %i > it's shut 7-7", 'test till > drawer %i > counts 8-8',
-    'test till > fits ${s} 11-11', "test 'sells ' + t 15-15", 'test closes 16-16',
+    'test till > fits ${…} 11-11', 'test (computed) 15-15', 'test closes 16-16',
   ]);
   const long = ts(`test('${'x'.repeat(5000)}', () => {});`).leaves[0].name;
   assert.equal(long.length, 300, 'a title is cut');
+});
+
+test('test blocks of Mocha, Cypress, Deno and Bun', () => {
+  const r = ts([
+    "context('till', () => {", "  specify('opens', () => {});", "  xcontext('drawer', () => { xspecify('shuts', () => {}); });", '});',
+    "Deno.test('adds', () => {});", "Deno.test('reads', { permissions: {} }, () => {});", "Deno.test({ name: 'writes', fn() {} });", 'Deno.test(function closes() {});', "Deno.test.ignore('waits', () => {});",
+    "test.if(late)('sells', () => {});", "describe.if(late)('shop', () => { it('rests', () => {}); });",
+    "other.test('not a test', () => {});", 'Deno.test(() => {});', "canvas.context('2d', () => {});",
+  ].join('\n'));
+  assert.deepEqual(brief(r), ['test till > opens 2-2', 'test till > drawer > shuts 3-3', 'test adds 5-5', 'test reads 6-6', 'test writes 7-7', 'test closes 8-8', 'test waits 9-9', 'test sells 10-10', 'test shop > rests 11-11']);
+});
+
+test('a name never holds code: not of a title that is worked out, a template or a key in brackets', () => {
+  const names = (src) => ts(src).leaves.map((l) => l.name);
+  assert.deepEqual(names([
+    "it(makeTitle({ pin: 4711, host: 'till.example' }), () => {});", "it('pin ' + 4711, () => {});", 'it(TITLE, () => {});', 'describe(Till as any, () => { it(`${process.env.REGION} at ${`${10}.1`} \\`x\\` ${2}`, () => {}); });',
+    "test({ pin: 4711 }, () => {});",
+  ].join('\n')), ['(computed)', '(computed)', 'TITLE', 'Till > ${…} at ${…} `x` ${…}', '(computed)']);
+  assert.deepEqual(names("class Till { [key]() {} ['a b']() {} [7]() {} [keys.of(4711)]() {} [`pin${4711}`] = () => 1; 'c d'() {} [Symbol.iterator]() {} }").slice(1),
+    ["Till.[key]", "Till.['a b']", 'Till.[7]', 'Till.[…]', 'Till.[…]', 'Till.c d', 'Till.[…]']);
 });
 
 test('what a const is: a function, a class or a value', () => {
@@ -226,6 +253,13 @@ test('names are never the grammar’s own keywords for an object: constructor, t
   assert.deepEqual(brief(ts('const constructor = 1;\nconst toString = 2;\nexport { toString };')), ['const constructor 1-1', 'const toString 2-2 +']);
 });
 
+test('an `export` in front of one declaration says nothing of another with the same name', () => {
+  assert.deepEqual(brief(ts('export const Foo = 1;\ntype Foo = string;')), ['const Foo 1-1 +', 'type Foo 2-2']);
+  assert.deepEqual(brief(ts('const Foo = 1;\ntype Foo = string;\nexport { Foo };')), ['const Foo 1-1 +', 'type Foo 2-2 +'], 'a list means both');
+  assert.deepEqual(brief(ts('namespace A { namespace C { export const d = 1 } }\nconst d = 2;\nexport { d };\nexport const e = 3;')), ['const A.C.d 1-1', 'const d 2-2 +', 'const e 4-4 +']);
+  assert.deepEqual(brief(ts('export class Till { open() {} private shut() {} }\nexport { Till as Box };')), ['class Till 1-1 + as Till,Box', 'method Till.open 1-1 +', 'method Till.shut 1-1']);
+});
+
 // ---------- signatures ----------
 test('the signature changes with the declaration, not with its body, comments or layout', () => {
   const fn = 'export function sell(item: string, n = 1): number { return n; }';
@@ -240,11 +274,40 @@ test('the signature changes with the declaration, not with its body, comments or
     ['const f = memo((a: string) => a);', 'const f = memo((a: string) => 2);', true],
     ['const f: string = "a";', 'const f: string = "b";', true],
     ['const f: string = "a";', 'const f: number = 1;', false],
-    ['const f = "a";', 'const f = "b";', false],
+    // never a value: a hash of a short one can be tried out
+    ['const f = "a";', 'const f = "b";', true],
+    ['const f = 4711;', 'const f = { pin: 4712 } as const;', true],
+    ['const { f = 4711 } = a;', 'const { f = 4712, g } = b;', true],
+    ['const f: string = "a";', 'const f = "a";', false],
     ['let f = 1;', 'const f = 1;', false],
+    // layout
     ['interface f { a: string }', 'interface f {\n  /** doc */\n  a: string\n}', true],
+    ['interface f { a: string }', 'interface f {\n  a: string;\n}', true],
+    ['interface f { a: string; b: number }', 'interface f {\n  a: string,\n  b: number,\n}', true],
+    ['type f = { a: string }', 'type f = {\n  a: string;\n};', true],
+    ['function f(o: { a: string; b: number }) {}', 'function f(o: {\n  a: string;\n  b: number;\n}) {}', true],
+    ['type f = A | B;', 'type f =\n  | A\n  | B;', true],
+    ['type f = A & B;', 'type f =\n  & A\n  & B;', true],
+    ['type f<T extends A | B> = { a: A | B; b: () => A | B }', 'type f<\n  T extends\n    | A\n    | B,\n> = {\n  a:\n    | A\n    | B;\n  b: () =>\n    | A\n    | B;\n};', true],
+    ['type f = A | B;', 'type f = A & B;', false],
+    ['type f = A | B;', 'type f = A | B | C;', false],
     ['interface f { a: string }', 'interface f { a?: string }', false],
     ['class f { a() { return 1; } }', 'class f { b() {} }', true],
+    // the fields of a class, without their values
+    ['class f { rate: number = 1 }', 'class f { rate: string = "1" }', false],
+    ['class f { rate: number = 1 }', 'class f { rate: number = 2 }', true],
+    ['class f { rate = 1 }', 'class f { rate = 2 }', true],
+    ['class f { a: A }', 'class f { a: A; b = 1 }', false],
+    ['class f { a: A; b: B }', 'class f { b: B; a: A }', true],
+    ['class f { a: A }', 'class f { a?: A }', false],
+    ['class f { a: A }', 'class f { readonly a: A }', false],
+    ['class f { a: A }', 'class f { static a: A }', false],
+    ['class f { a: A }', 'class f { protected a: A }', false],
+    ['class f { a: A }', 'class f { a: A; #b = 1; private c: C }', true],
+    ['class f { a: A }', 'class f { a: A; b = () => 1 }', true], // a method, with a leaf of its own
+    ['class f { @In(1) a: A }', 'class f { @In(2) a: A }', true],
+    ['class f { [k: string]: A }', 'class f { [k: string]: B }', false],
+    ['const f = class { a: A }', 'const f = class { a: B }', false],
     ['class f {}', 'class f extends g {}', false],
     ['@A() export class f {}', '@B() export class f {}', false],
   ];
@@ -254,9 +317,23 @@ test('the signature changes with the declaration, not with its body, comments or
     ['def f(a): pass', '@cached\ndef f(a): pass', false],
     ['f: int = 1', 'f: int = 2', true],
     ['def f(a, b): pass', 'def f(\n    a,\n    b,\n): pass', true],
-    ['f = (1, 2)', 'f = (1, 3)', false],
+    ['f = (1, 2)', 'f = (1, 3)', true],
+    ['f = g = 1', 'f, h = 1, 2', true],
+    ['f: int', 'f: str', false],
+    ['f = lambda a: a', 'f = lambda a, b: a', false],
+    ['@dataclass\nclass f:\n    a: int', '@dataclass\nclass f:\n    a: str', false],
+    ['@dataclass\nclass f:\n    a: int', '@dataclass\nclass f:\n    a: int\n    b: int = 0', false],
+    ['class f:\n    a: int = 1', 'class f:\n    a: int = 2\n    _b: int = 3\n    c = 4', true],
+    ['class f(Enum):\n    A = 1', 'class f(Enum):\n    A = 2', true],
+    ['class f(Enum):\n    A = 1', 'class f(Enum):\n    A = 1\n    B = 2', false],
+    ['class f(enum.IntFlag):\n    A = 1', 'class f(enum.IntFlag):\n    B = 1', false],
   ];
   for (const [a, b, eq] of P) assert.equal(sigOf(a, 'f', py) === sigOf(b, 'f', py), eq, `${a} / ${b}`);
+  for (const [a, b] of [['4711', '{ pin: 4712 }'], ['class { a: A }', 'class { a: A; m() {} }']]) assert.equal(sigOf(`export default ${a}`, 'default'), sigOf(`export default ${b}`, 'default'), a);
+  assert.notEqual(sigOf('export default class { a: A }', 'default'), sigOf('export default class { a: B }', 'default'));
+  // a test has its title and nothing else
+  assert.equal(sigOf("it('f', { pin: 4711 }, async () => { a(); });", 'f'), sigOf("test.each([4712])('f', () => {});", 'f'));
+  assert.equal(sigOf('@param("pin", [4711])\ndef test_f(pin): pass', 'test_f', py), sigOf('def test_f(): pass', 'test_f', py));
 });
 
 // ---------- lines outside ----------
@@ -284,11 +361,11 @@ const fromSymbols = (src, lang, file) => new Set(extract(src, lang, file).symbol
 const onlyIn = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 test('the exported leaves and the scan’s symbols name the same things in the shop', () => {
-  // the one difference in each: names out of a pattern in TypeScript, and values in Python
+  // the one difference in each: names out of a pattern in TypeScript, and a `type` statement in Python
   const cases = [
     [TILL, 'typescript', 'till.ts', ['open', 'shut']],
     [SHELF, 'typescript', 'shelf.tsx', []],
-    [STOCK, 'python', 'stock.py', ['Code', 'LIMIT', 'double']],
+    [STOCK, 'python', 'stock.py', ['Code']],
   ];
   for (const [src, lang, file, more] of cases) {
     const leaves = fromLeaves(readLeaves(src, grammarOf({ path: file, lang }))), symbols = fromSymbols(src, lang, file);
@@ -405,6 +482,40 @@ test('a file that changed or went away since the scan gets no leaves, and the ma
   } finally { cleanup(r); }
 });
 
+test('a link to a file outside the project is not followed, and one inside it is', async () => {
+  const r = makeProject({ 'shop/a.ts': 'export const a = 1;\n', 'secret/plan.ts': 'export function hidden(pin: 4711) {}\n', 'shop-two/c.ts': 'export const c = 1;\n' });
+  try {
+    const root = path.join(r, 'shop');
+    fs.symlinkSync('../secret/plan.ts', path.join(root, 'b.ts'));
+    fs.symlinkSync('../shop-two', path.join(root, 'two'));
+    fs.symlinkSync('a.ts', path.join(root, 'd.ts'));
+    fs.symlinkSync('shop', path.join(r, 'door')); // the project itself may be behind a link
+    for (const dir of [root, path.join(r, 'door')]) {
+      const files = listed(dir, ['a.ts', 'b.ts', 'two/c.ts', 'd.ts']), marker = await addLeaves(dir, files);
+      assert.deepEqual(marker.skipped, [{ path: 'b.ts', reason: 'outside-root' }, { path: 'two/c.ts', reason: 'outside-root' }]);
+      assert.deepEqual(files.map((f) => f.leaves?.length), [1, undefined, undefined, 1]);
+    }
+  } finally { cleanup(r); }
+});
+
+test('the declarations of one file and of one map have a limit, and the scan names what it left out', async () => {
+  const r = makeProject({
+    'most.py': 'a=1\n'.repeat(MAX_LEAVES), 'over.py': 'a=1\n'.repeat(MAX_LEAVES + 1), 'next.ts': 'export const next = 1;\n',
+    // few declarations, and every one would list every name
+    'names.ts': `${'var a;\n'.repeat(200)}export { ${Array.from({ length: 200 }, (_, i) => `a as b${i}`).join(', ')} };\n`,
+  }, { arch: LANES });
+  try {
+    const out = run('scan.mjs', r), s = scanOf(r);
+    assert.deepEqual(s.leaves.skipped, [{ path: 'names.ts', reason: 'too-many' }, { path: 'over.py', reason: 'too-many' }]);
+    assert.equal(s.leaves.count, MAX_LEAVES + 1);
+    assert.match(out, /over\.py \(over 20,000 declarations\)/);
+    fs.writeFileSync(path.join(r, 'three.ts'), 'const a = 1, b = 2, c = 3;\n');
+    const files = listed(r, ['next.ts', 'three.ts', 'next.ts']), marker = await addLeaves(r, files, { maxInAll: 3 });
+    assert.deepEqual([marker.count, marker.files, marker.skipped], [1, 1, [{ path: 'three.ts', reason: 'too-many-in-all' }, { path: 'next.ts', reason: 'too-many-in-all' }]]);
+    assert.equal(files[1].leaves, undefined);
+  } finally { cleanup(r); }
+});
+
 // ---------- hostile files ----------
 const mb = (unit, n = 2) => unit.repeat(Math.floor((n * 1024 * 1024) / unit.length));
 
@@ -415,20 +526,24 @@ test('a scan with lanes gets through files built to stall or break the parser, a
     'angles.ts': 'a<b,'.repeat(20000),
     'hidden.ts': "{a:'}',b:".repeat(20000),
     'line.ts': `export const a = "${mb('x', 1)}";\n`,
-    'limit.ts': mb('export const f = (a: number) => { return a + 1; };\n'),
     'over.ts': mb('export const f = (a: number) => { return a + 1; };\n') + ' '.repeat(100),
     'unclosed.py': 'def f(:\n'.repeat(20000),
     'zzz.ts': 'export const fine = 1;\n',
   }, { arch: LANES });
   try {
     const out = run('scan.mjs', r), s = scanOf(r), of = (p) => s.files.find((f) => f.path === p);
-    assert.deepEqual(s.leaves.skipped.map((x) => `${x.path} ${x.reason}`), ['angles.ts too-deep', 'closed.ts too-deep', 'deep.ts too-deep', 'hidden.ts too-deep', 'over.ts too-large', 'unclosed.py too-deep']);
-    assert.equal(of('limit.ts').leaves.length, 41120);
-    assert.equal(of('limit.ts').outside, 0);
+    assert.deepEqual(s.leaves.skipped.map((x) => `${x.path} ${x.reason}`), ['angles.ts too-many-angles', 'closed.ts too-deep', 'deep.ts too-deep', 'hidden.ts too-deep', 'over.ts too-large', 'unclosed.py too-deep']);
     assert.equal(of('line.ts').leaves.length, 1);
     assert.equal(of('zzz.ts').leaves.length, 1, 'the files after them are read');
-    assert.match(out, /! no leaves for 6 file\(s\): angles\.ts \(brackets nested too deep\)/);
+    assert.match(out, /! no leaves for 6 file\(s\): angles\.ts \(left out as a precaution: over 2,000 "<" with no ">" or ";" after them, also counting those in strings and comparisons\), closed\.ts \(left out as a precaution: over 1,000 brackets open at once, also counting those in strings, comments and regular expressions\)/);
   } finally { cleanup(r); }
+});
+
+test('a file of 2 MB, the largest a scan reads, is read whole', () => {
+  // no limit on the time: how fast this machine is now is not the question
+  const unit = 'export const f = (a: number, b: number) => { const sum = a + b; return sum * 2 + a * 3 + b * 4 + sum; }; // the usual sum\n';
+  const r = readLeaves(mb(unit), 'typescript', { parseMs: () => Infinity });
+  assert.deepEqual([r.leaves.length, r.outside, r.partial], [Math.floor((2 * 1024 * 1024) / unit.length), 0, false]);
 });
 
 test('ordinary nesting is under the limits, in and out of strings', () => {
@@ -456,16 +571,12 @@ test('the end of the parser’s stack is where leaves.mjs looks for an overrun',
   assert.equal(at('scripts/lib/leaves.mjs', /STACK_END = (\d+)/), at('assets/vendor/tree-sitter/web-tree-sitter.mjs', /___stack_low = (\d+)/));
 });
 
-test('a file that takes too long is given up, and the next one is read', async (t) => {
-  const r = makeProject({ 'a.ts': mb('"', 0.5), 'b.ts': 'export const b = 1;\n' });
+test('a file that takes too long is given up, and the next one is read', async () => {
+  const r = makeProject({ 'a.ts': 'export const f = (a: number) => { return a + 1; };\n'.repeat(5000), 'b.ts': 'export const b = 1;\n' });
   try {
-    const files = ['a.ts', 'b.ts'].map((p) => ({ path: p, category: 'code', lang: 'typescript' }));
-    const { createHash } = await import('node:crypto');
-    for (const f of files) f.h = createHash('sha1').update(fs.readFileSync(path.join(r, f.path), 'utf8')).digest('hex').slice(0, 12);
-    const t0 = performance.now(), marker = await addLeaves(r, files);
-    t.diagnostic(`0.5 MB of quotes: ${Math.round(performance.now() - t0)} ms`);
-    // a machine fast enough to finish it is no failure
-    if (marker.skipped.length) assert.deepEqual(marker.skipped, [{ path: 'a.ts', reason: 'too-slow' }]);
+    const files = listed(r, ['a.ts', 'b.ts']), marker = await addLeaves(r, files, { parseMs: (length) => (length > 1000 ? 0 : Infinity) });
+    assert.deepEqual(marker.skipped, [{ path: 'a.ts', reason: 'too-slow' }]);
+    assert.equal(files[0].leaves, undefined);
     assert.equal(files[1].leaves.length, 1);
   } finally { cleanup(r); }
 });

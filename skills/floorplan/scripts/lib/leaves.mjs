@@ -11,11 +11,18 @@
 // On a file that was read (a file with a grammar that was not read has neither, and is in marker.skipped):
 //   leaves:  [{ name, kind, line, end, exported, sig, as? }], in file order, a class before its methods
 //     name      a method is Class.method, a namespace member Space.name, a test "describe title > test title",
-//               and a default export with no name is "default"
+//               and a default export with no name is "default". A name never holds code: a title that is worked out
+//               is "(computed)", what a template puts in is "${…}", and a member with such a key is "[…]"
 //     kind      one of LEAF_KINDS
 //     line, end first and last line, from 1, with the decorators and the `export`. Leaves can nest
 //     exported  whether code outside the file can reach it
-//     sig       hash of the declaration up to its body, without comments or layout
+//     sig       hash of what the declaration offers, without comments or layout, and never of a value it is given:
+//                 function, method   up to its body
+//                 class              up to its body, then its fields that are not private: modifiers, name and type
+//                 const              the name, `const` or `let`, and the type when one is written
+//                 type               all of it
+//                 test               its name
+//               A default value of a parameter and an argument of a decorator are in it: they are written before the body
 //     as        the names importers use, only when that is not just `name`: ["b"] for `export { a as b }`
 //   outside: how many lines of code are in no leaf and in no import
 // The marker: { version, files, count, tests, skipped: [{ path, reason }], partial: [path] }. A reason is a key
@@ -30,18 +37,8 @@ import { fileURLToPath } from 'node:url';
 import { Parser, Language } from '../../assets/vendor/tree-sitter/web-tree-sitter.mjs';
 
 /** Goes up when the same source would give other leaves, so a build can tell an old scan from a current one. */
-export const LEAVES_VERSION = 1;
+export const LEAVES_VERSION = 2;
 export const LEAF_KINDS = ['function', 'class', 'method', 'const', 'type', 'test'];
-/** Why a file has no leaves, by the reason in the marker. */
-export const SKIPPED = {
-  'too-large': 'over the size limit of the scan',
-  unreadable: 'could not be read',
-  changed: 'changed since the scan',
-  'too-deep': 'brackets nested too deep',
-  'too-slow': 'took too long to parse',
-  'too-much-memory': 'needed too much memory to parse',
-  'parser-failed': 'the parser failed',
-};
 
 // ---------- limits ----------
 // Real code is far below all of these. They are for generated files, and for files built to stall the parser.
@@ -57,6 +54,28 @@ const MAX_HEAP = 512 * 1024 * 1024;
 const MAX_DEPTH = 64;
 /** A name is cut here: test titles are free text, and each carries the titles around it. */
 const MAX_NAME = 300;
+/** Declarations in one file: one in every 100 bytes of the largest file a scan reads. Every name counts, also those in `as`. */
+export const MAX_LEAVES = 20_000;
+/** Declarations in one map, and characters in their names. scan.json and graph.json are each written as one string,
+ *  which can't be longer than about 500 million characters. */
+export const MAX_IN_ALL = 500_000;
+const MAX_NAME_TEXT = 50_000_000;
+
+const num = (x) => x.toLocaleString('en-US');
+/** Why a file has no leaves, by the reason in the marker. */
+export const SKIPPED = {
+  'too-large': 'over the size limit of the scan',
+  unreadable: 'could not be read',
+  changed: 'changed since the scan',
+  'outside-root': 'a link to a file outside the project',
+  'too-deep': `left out as a precaution: over ${num(MAX_NESTING)} brackets open at once, also counting those in strings, comments and regular expressions`,
+  'too-many-angles': `left out as a precaution: over ${num(MAX_ANGLES)} "<" with no ">" or ";" after them, also counting those in strings and comparisons`,
+  'too-many': `over ${num(MAX_LEAVES)} declarations`,
+  'too-many-in-all': 'the files before it reached the limit on declarations for one map',
+  'too-slow': 'took too long to parse',
+  'too-much-memory': 'needed too much memory to parse',
+  'parser-failed': 'the parser failed',
+};
 
 const VENDOR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'assets', 'vendor', 'tree-sitter');
 export const hash = (s) => createHash('sha1').update(s).digest('hex').slice(0, 12); // the one scan.mjs uses for h and sig
@@ -98,36 +117,41 @@ class Skip extends Error {
   constructor(reason) { super(SKIPPED[reason]); this.reason = reason; }
 }
 
-/** Whether too many brackets are open at some point, reading every character, or skipping strings and comments. */
+/** The reason when too many brackets are open at some point, or null. Reads every character, or skips strings and comments. */
 function overOpen(src, angles, skipText) {
   let open = 0, angle = 0;
   for (let i = 0; i < src.length; i++) {
     const c = src.charCodeAt(i);
-    if (c === 40 || c === 91 || c === 123) { if (++open > MAX_NESTING) return true; } // ( [ {
+    if (c === 40 || c === 91 || c === 123) { if (++open > MAX_NESTING) return 'too-deep'; } // ( [ {
     else if ((c === 41 || c === 93 || c === 125) && open) open--;
-    else if (c === 60 && angles) { if (++angle > MAX_ANGLES) return true; }
+    else if (c === 60 && angles) { if (++angle > MAX_ANGLES) return 'too-many-angles'; }
     else if (c === 62 && angle && src.charCodeAt(i - 1) !== 61) angle--; // > but not =>
     else if (c === 59) angle = 0; // ;
     else if (skipText && (c === 34 || c === 39 || c === 96)) { // a string, to its quote or the end of the line
       for (i++; i < src.length && src.charCodeAt(i) !== c && (c === 96 || src.charCodeAt(i) !== 10); i++) if (src.charCodeAt(i) === 92) i++;
     } else if (skipText && c === 47 && (src[i + 1] === '/' || src[i + 1] === '*')) {
       const line = src[i + 1] === '/', end = src.indexOf(line ? '\n' : '*/', i + 2);
-      if (end < 0) return false;
+      if (end < 0) return null;
       i = line ? end : end + 1;
     }
   }
-  return false;
+  return null;
 }
 // Both ways, because neither is a real lexer: a bracket in a comment can hide an open one from the first,
-// and a quote in a regular expression can hide one from the second.
+// and a quote in a regular expression can hide one from the second. So ordinary code with thousands of brackets in
+// strings is left out too, and the reason says what was counted.
 const tooDeep = (src, grammar) => overOpen(src, grammar !== 'python', false) || (grammar !== 'python' && overOpen(src, true, true));
 
-/** The leaves of `src`: { leaves, outside, partial }. Throws when the text can't be parsed within the limits. */
-export function readLeaves(src, grammar) {
-  if (tooDeep(src, grammar)) throw new Skip('too-deep');
+/**
+ * The leaves of `src`: { leaves, outside, partial }. Throws when the text can't be parsed within the limits.
+ * `parseMs(length)` is the time that parsing may take; a test sets another.
+ */
+export function readLeaves(src, grammar, { parseMs = maxParseMs } = {}) {
+  const deep = tooDeep(src, grammar);
+  if (deep) throw new Skip(deep);
   parser.setLanguage(languages.get(grammar));
   const heap = () => runtime.HEAPU8?.length ?? 0;
-  const maxHeap = Math.max(MAX_HEAP, heap()), stopAt = performance.now() + maxParseMs(src.length);
+  const maxHeap = Math.max(MAX_HEAP, heap()), stopAt = performance.now() + parseMs(src.length);
   let stopped = null;
   const progressCallback = () => {
     if (heap() > maxHeap) stopped = 'too-much-memory';
@@ -138,7 +162,7 @@ export function readLeaves(src, grammar) {
   if (!tree) { parser.reset(); throw new Skip(stopped || 'parser-failed'); }
   try {
     const file = new SourceFile(src, tree.rootNode);
-    if (grammar === 'python') pyBlock(file, tree.rootNode.namedChildren, { prefix: '', depth: 0 });
+    if (grammar === 'python') pyBlock(file, tree.rootNode.namedChildren, { prefix: '', depth: 0, all: pyAll(file, tree.rootNode.namedChildren) });
     else tsBlock(file, tree.rootNode.namedChildren, { prefix: '', depth: 0 });
     const found = { ...file.finish(), partial: tree.rootNode.hasError };
     if (overrun()) throw new Skip('parser-failed');
@@ -149,9 +173,14 @@ export function readLeaves(src, grammar) {
 // ---------- one file ----------
 const cut = (s) => (s.length > MAX_NAME ? s.slice(0, MAX_NAME - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : s);
 
-/** A declaration's text with its layout taken out, so a new line break or trailing comma is not a new signature. */
-const plain = (s) => s.replace(/\s+/g, ' ').replace(/ ?([^\w$ ]) ?/g, '$1').trim();
-const signature = (s) => hash(plain(s).replace(/,(?=[)\]}>])/g, '').replace(/;$/, ''));
+/**
+ * A declaration's text with its layout taken out, so that writing it another way is not a new signature: a line
+ * break, a trailing comma, ";" for "," between members, or a "|" or "&" before the first type of a list.
+ */
+const plain = (s) => s.replace(/\s+/g, ' ').replace(/ ?([^\w$ ]) ?/g, '$1').trim()
+  .replace(/;/g, ',').replace(/,(?=[)\]}>])/g, '').replace(/,$/, '')
+  .replace(/(=>|[=(<:,?[])[|&](?![|&=])/g, '$1').replace(/\bextends[|&]/g, 'extends ');
+const signature = (s) => hash(plain(s));
 
 class SourceFile {
   constructor(src, root) {
@@ -181,11 +210,13 @@ class SourceFile {
 
   /**
    * One leaf. `top` is the top-level name that has to be exported for others to reach it, `open` whether they
-   * then can (false for a private member), and `free` that they can in any case.
+   * then can (false for a private member), and `free` that they can in any case. `as` is the name it is exported by
+   * on the spot, and not by a list further down.
    */
-  add({ name, kind, from, to, sig, top, open = true, free = false, own = false }) {
+  add({ name, kind, from, to, sig, top, open = true, free = false, own = false, as = null }) {
     if (!name) return; // a name the grammar made up to get past an error
-    this.found.push({ name: cut(name), kind, ...this.cover(from, to), sig, top, open, free, own });
+    if (this.found.length >= MAX_LEAVES) throw new Skip('too-many');
+    this.found.push({ name: cut(name), kind, ...this.cover(from, to), sig: signature(sig), top, open, free, own, as });
   }
 
   /** `name` is exported as `as`. */
@@ -194,12 +225,15 @@ class SourceFile {
     this.exports.get(name).add(as);
   }
 
-  sig(from, to, before = '') { return signature(before + this.code.slice(from, Math.max(from, to))); }
+  /** The text of [from, to) without comments, for a signature. */
+  text(from, to, before = '') { return before + this.code.slice(from, Math.max(from, to)); }
 
   finish() {
-    const leaves = this.found.map(({ name, kind, line, end, sig, top, open, free, own }) => {
-      const names = this.exports.get(top);
-      const as = own && names && !(names.size === 1 && names.has(top)) ? [...names] : null;
+    let count = 0; // of names: many declarations of one name would each repeat all the names it is exported by
+    const leaves = this.found.map(({ name, kind, line, end, sig, top, open, free, own, as: here }) => {
+      const later = this.exports.get(top), names = here ? new Set([here, ...(later || [])]) : later;
+      const as = own && names && !(names.size === 1 && names.has(top)) ? [...names].map(cut) : null;
+      if ((count += as?.length || 1) > MAX_LEAVES) throw new Skip('too-many');
       return { name, kind, line, end, exported: free || (open && !!names), sig, ...(as ? { as } : {}) };
     });
     let depth = 0, outside = 0;
@@ -208,14 +242,27 @@ class SourceFile {
   }
 }
 
-const field = (n, name) => n.childForFieldName(name);
+const field = (n, name) => n?.childForFieldName(name) ?? null;
 const textOf = (f, n) => f.src.slice(n.startIndex, n.endIndex);
 const hasToken = (n, type) => n.children.some((c) => c.type === type);
-/** The text of a string or template without its quotes; of anything else, its code. */
+const isText = (n) => n?.type === 'string' || n?.type === 'template_string';
+/** What a name says for an expression: a name goes on the map and into every copy of it, and code must not. */
+const COMPUTED = '(computed)';
+/** A string or a template as a name: without its quotes, and with "${…}" for what a template puts in. */
 function titleOf(f, n) {
-  const t = textOf(f, n);
-  const s = n.type === 'string' || n.type === 'template_string' ? t.slice(1, -1).replace(/\\(['"`\\])/g, '$1') : t;
-  return s.replace(/\s+/g, ' ').trim();
+  if (n.type === 'identifier') return textOf(f, n);
+  if (!isText(n)) return COMPUTED;
+  let at = n.startIndex, t = '';
+  for (const c of n.namedChildren) if (c.type === 'template_substitution') { t += `${f.src.slice(at, c.startIndex)}\${…}`; at = c.endIndex; }
+  t += f.src.slice(at, n.endIndex);
+  return t.slice(1, -1).replace(/\\(['"`\\])/g, '$1').replace(/\s+/g, ' ').trim();
+}
+/** The name of a class member: its own, or for a key in brackets `[key]`, and `[…]` when that is an expression. */
+function memberName(f, n) {
+  if (n.type !== 'computed_property_name') return isText(n) ? titleOf(f, n) : textOf(f, n);
+  const key = n.namedChildren.find((c) => c.type !== 'comment');
+  const plainKey = key && (['identifier', 'string', 'number'].includes(key.type) || (isText(key) && !key.namedChildren.some((c) => c.type === 'template_substitution')));
+  return plainKey ? `[${textOf(f, key)}]` : '[…]';
 }
 
 // ---------- TypeScript and TSX ----------
@@ -223,9 +270,9 @@ const TS_FUNCTIONS = new Set(['arrow_function', 'function_expression', 'generato
 const TS_WRAPPERS = new Set(['parenthesized_expression', 'as_expression', 'satisfies_expression', 'non_null_expression']);
 /** Calls that take a function and give back something else: `const ids = rows.map((r) => r.id)` is a value. */
 const NOT_WRAPPERS = new Set(['map', 'flatMap', 'filter', 'reduce', 'reduceRight', 'forEach', 'find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'sort', 'toSorted', 'then', 'catch', 'finally']);
-const TEST_CALLS = new Set(['it', 'test', 'fit', 'xit', 'xtest']);
-const SUITE_CALLS = new Set(['describe', 'suite', 'fdescribe', 'xdescribe']);
-const TEST_FORMS = new Set(['only', 'skip', 'each', 'for', 'todo', 'concurrent', 'sequential', 'serial', 'parallel', 'shuffle', 'failing', 'fails', 'fixme', 'skipIf', 'runIf', 'describe']);
+const TEST_CALLS = new Set(['it', 'test', 'specify', 'fit', 'xit', 'xtest', 'xspecify']);
+const SUITE_CALLS = new Set(['describe', 'suite', 'context', 'fdescribe', 'xdescribe', 'xcontext']);
+const TEST_FORMS = new Set(['only', 'skip', 'each', 'for', 'todo', 'concurrent', 'sequential', 'serial', 'parallel', 'shuffle', 'failing', 'fails', 'fixme', 'skipIf', 'runIf', 'todoIf', 'if', 'ignore', 'describe']);
 /** Statements that can hold test blocks, but no top-level declaration. */
 const TS_HOLDERS = new Set(['statement_block', 'if_statement', 'else_clause', 'for_statement', 'for_in_statement', 'try_statement']);
 
@@ -286,12 +333,12 @@ function tsStatement(f, n, sc, outer = n, exp = null) {
   if (TS_HOLDERS.has(n.type)) return tsBlock(f, n.namedChildren, inside({ tests: true }));
   if (sc.tests) return;
 
-  // what a leaf of this statement needs for `exported`: at the top level its own name, in a namespace the namespace's
+  // what a leaf of this statement needs for `exported`: at the top level its own name, in a namespace the namespace's.
+  // An `export` in front counts for this leaf alone: a type and a value can have one name
   const leaf = (name, more) => {
-    const own = !sc.prefix;
-    if (own && exp) f.link(name, exp === 'default' ? 'default' : name);
-    f.add({ name: sc.prefix + name, top: sc.top ?? name, own, open: own || !!exp || !!sc.ambient, free: !!sc.free, from: outer, ...more });
-    return { top: sc.top ?? name, open: own || !!exp || !!sc.ambient, free: !!sc.free };
+    const own = !sc.prefix, reach = { top: sc.top ?? name, open: own || !!exp || !!sc.ambient, free: !!sc.free || (own && !!exp) };
+    f.add({ name: sc.prefix + name, own, from: outer, ...reach, as: own && exp ? (exp === 'default' ? 'default' : name) : null, ...more });
+    return reach;
   };
   const named = () => { const x = field(n, 'name'); return x ? textOf(f, x) : exp === 'default' ? 'default' : ''; };
   const upTo = (body) => (body ? body.startIndex : n.endIndex);
@@ -332,21 +379,21 @@ function tsStatement(f, n, sc, outer = n, exp = null) {
       const top = sc.top ?? /^[^.\s]*/.exec(t)[0];
       if (!sc.prefix && exp) f.link(top, top);
       const reach = !sc.prefix || !!exp || !!sc.ambient;
-      if (!reach) return tsBlock(f, body.namedChildren, inside({ prefix: cut(sc.prefix + t) + '.', top: null, free: false }));
+      if (!reach) return tsBlock(f, body.namedChildren, inside({ prefix: cut(sc.prefix + t) + '.', top: '', free: false }));
       return tsBlock(f, body.namedChildren, inside({ prefix: cut(sc.prefix + t) + '.', top, free: sc.free || quoted }));
     }
 
     case 'function_declaration': case 'generator_function_declaration': case 'function_signature':
-      leaf(named(), { kind: 'function', sig: f.sig(n.startIndex, upTo(field(n, 'body'))) });
+      leaf(named(), { kind: 'function', sig: f.text(n.startIndex, upTo(field(n, 'body'))) });
       return;
 
     case 'interface_declaration': case 'type_alias_declaration': case 'enum_declaration':
-      leaf(named(), { kind: 'type', sig: f.sig(n.startIndex, n.endIndex) });
+      leaf(named(), { kind: 'type', sig: f.text(n.startIndex, n.endIndex) });
       return;
 
     case 'class_declaration': case 'abstract_class_declaration': {
       const name = named(), body = field(n, 'body');
-      const reach = leaf(name, { kind: 'class', sig: f.sig(n.startIndex, upTo(body), decorators(f, outer)) });
+      const reach = leaf(name, { kind: 'class', sig: f.text(n.startIndex, upTo(body), decorators(f, outer)) + tsFields(f, body) });
       tsMembers(f, body, sc.prefix + name, reach);
       return;
     }
@@ -360,11 +407,11 @@ function tsStatement(f, n, sc, outer = n, exp = null) {
         const name = field(d, 'name'), value = field(d, 'value');
         const fn = name?.type === 'identifier' ? functionIn(value) : null;
         const cls = !fn && name?.type === 'identifier' && bare(value)?.type === 'class' ? bare(value) : null;
-        const end = fn ? field(fn, 'body')?.startIndex : cls ? field(cls, 'body')?.startIndex : field(d, 'type') && value ? value.startIndex : null;
-        const sig = f.sig(d.startIndex, end ?? d.endIndex, word);
+        const type = field(d, 'type'), body = field(fn || cls || d, 'body');
+        const code = fn || cls ? f.text(d.startIndex, body?.startIndex ?? d.endIndex, word) + tsFields(f, cls && body) : null;
         for (const x of boundNames(f, name)) {
-          const reach = leaf(x, { kind: fn ? 'function' : cls ? 'class' : 'const', sig, ...range });
-          if (cls) tsMembers(f, field(cls, 'body'), sc.prefix + x, reach);
+          const reach = leaf(x, { kind: fn ? 'function' : cls ? 'class' : 'const', sig: code ?? word + x + (type ? f.text(type.startIndex, type.endIndex) : ''), ...range });
+          if (cls) tsMembers(f, body, sc.prefix + x, reach);
         }
       });
       return;
@@ -383,8 +430,28 @@ function tsDefault(f, n, value, sc) {
   if (v?.type === 'identifier') { f.link(textOf(f, v), 'default'); return; }
   const fn = functionIn(value), cls = v?.type === 'class' ? v : null, body = fn ? field(fn, 'body') : cls && field(cls, 'body');
   const reach = { top: 'default', open: true, free: true };
-  f.add({ name: 'default', kind: fn ? 'function' : cls ? 'class' : 'const', from: n, sig: f.sig(value.startIndex, body ? body.startIndex : value.endIndex, decorators(f, n)), ...reach });
+  const sig = fn || cls ? f.text(value.startIndex, body ? body.startIndex : value.endIndex, decorators(f, n)) + tsFields(f, cls && body) : 'export default';
+  f.add({ name: 'default', kind: fn ? 'function' : cls ? 'class' : 'const', from: n, sig, ...reach });
   if (cls) tsMembers(f, body, 'default', reach);
+}
+
+const isPrivate = (member, name) => name?.type === 'private_property_identifier' || member.namedChildren.some((c) => c.type === 'accessibility_modifier' && c.text === 'private');
+
+/** What the fields of a class add to its signature: modifiers, name and type of each, and no value. In any order. */
+function tsFields(f, body) {
+  const out = [];
+  for (const m of body?.namedChildren || []) {
+    if (m.type === 'index_signature') { out.push(f.text(m.startIndex, m.endIndex)); continue; }
+    const name = field(m, 'name');
+    if (m.type !== 'public_field_definition' || !name || isPrivate(m, name) || functionIn(field(m, 'value'))) continue;
+    const parts = [];
+    for (const c of m.children) {
+      if (c.type === '=') break;
+      if (c.type !== 'decorator') parts.push(c.id === name.id ? memberName(f, name) : f.text(c.startIndex, c.endIndex));
+    }
+    out.push(parts.join(' '));
+  }
+  return out.length ? `{${out.sort().join(',')}}` : '';
 }
 
 /** The members of a class that hold code. Its other properties have no leaf: their lines are in the class's. */
@@ -401,19 +468,20 @@ function tsMembers(f, body, owner, { top, open, free }, depth = 0) {
     if (!fn && !['method_definition', 'method_signature', 'abstract_method_signature'].includes(m.type)) continue;
     const name = field(m, 'name');
     if (!name || name.startIndex === name.endIndex) continue;
-    const hidden = name.type === 'private_property_identifier' || m.namedChildren.some((c) => c.type === 'accessibility_modifier' && c.text === 'private');
+    const hidden = isPrivate(m, name);
     const end = field(fn || m, 'body');
-    f.add({ name: `${cut(owner)}.${titleOf(f, name)}`, kind: 'method', from, to: m, sig: f.sig(from.startIndex, end ? end.startIndex : m.endIndex), top, open: open && !hidden, free: free && !hidden });
+    f.add({ name: `${cut(owner)}.${memberName(f, name)}`, kind: 'method', from, to: m, sig: f.text(from.startIndex, end ? end.startIndex : m.endIndex), top, open: open && !hidden, free: free && !hidden });
   }
 }
 
-/** What a call to a test framework is: { suite } for describe and its forms, a test otherwise, or null. */
+/** What a call to a test framework is: { suite } for describe and its forms, a test otherwise, or null. `deno`: Deno.test. */
 function testCall(callee) {
   let suite = false, todo = false;
   for (let n = callee, i = 0; n && i < 8; i++) {
     if (n.type === 'identifier') return TEST_CALLS.has(n.text) || SUITE_CALLS.has(n.text) ? { suite: suite || SUITE_CALLS.has(n.text), todo } : null;
     if (n.type === 'member_expression') {
       const form = field(n, 'property')?.text;
+      if (form === 'test' && field(n, 'object')?.type === 'identifier' && field(n, 'object').text === 'Deno') return { suite: false, todo, deno: true };
       if (!TEST_FORMS.has(form)) return null;
       if (form === 'describe') suite = true;
       if (form === 'todo') todo = true;
@@ -435,13 +503,16 @@ function tsCall(f, call, stmt, sc) {
     if (callee?.type === 'member_expression' && field(callee, 'property')?.text === 'forEach') into(sc.titles);
     return;
   }
-  const first = args[0];
+  let first = bare(args[0]), whole = false; // whole: Deno.test({ name: 'title', fn() {} }) and Deno.test(function title() {})
+  if (what.deno && (first?.type === 'object' || first === fn)) {
+    first = first === fn ? field(fn, 'name') : field(first.namedChildren.find((c) => c.type === 'pair' && /^(['"]?)name\1$/.test(field(c, 'key')?.text)), 'value');
+    whole = true;
+  }
   if (!first || first === fn) return;
   const title = cut((sc.titles ? `${sc.titles} > ` : '') + titleOf(f, first));
   if (what.suite) return into(title);
-  const isText = first.type === 'string' || first.type === 'template_string';
-  if (!fn && !(isText && (args.length > 1 || what.todo))) return;
-  f.add({ name: title, kind: 'test', from: stmt, sig: f.sig(stmt.startIndex, body ? body.startIndex : stmt.endIndex), open: false });
+  if (!fn && !whole && !(isText(first) && (args.length > 1 || what.todo))) return;
+  f.add({ name: title, kind: 'test', from: stmt, sig: title, open: false });
 }
 
 // ---------- Python ----------
@@ -456,10 +527,42 @@ function pyNames(f, n, out = [], depth = 0) {
   return out;
 }
 
-/** Python has no export. The rule is the one lib/extract.mjs uses for symbols: a name that starts with no "_". */
+/**
+ * Python has no export. For a function, a class or a type the rule is the one lib/extract.mjs uses for symbols: a name
+ * that starts with no "_". By that rule every `logger = …` would be one, so a value is only when __all__ lists it.
+ */
 const pyOpen = (name) => !name.startsWith('_');
 
-/** Statements. `sc`: prefix (the class, with its dot), open (whether that class can be reached), tests (it holds tests). */
+/** The names in a module's __all__: every string in the statements that set or extend it. */
+function pyAll(f, list, out = new Set(), depth = 0) {
+  if (depth > MAX_DEPTH) return out;
+  for (const n of list) {
+    if (PY_HOLDERS.has(n.type)) pyAll(f, n.namedChildren, out, depth + 1);
+    else if (n.type === 'expression_statement' && /^__all__\b/.test(textOf(f, n))) for (const s of n.descendantsOfType('string_content')) out.add(textOf(f, s));
+  }
+  return out;
+}
+
+/** The names an assignment binds, also `a = b = 1` and `a, b = 1, 2`. */
+function pyBound(f, assignment) {
+  const names = [];
+  for (let x = assignment, i = 0; x?.type === 'assignment' && i < MAX_DEPTH; i++, x = field(x, 'right')) pyNames(f, field(x, 'left'), names);
+  return names;
+}
+const pyType = (f, assignment) => { const t = field(assignment, 'type'); return t ? `:${f.text(t.startIndex, t.endIndex)}` : ''; };
+
+/** What the fields of a class add to its signature: those with a type, and the names of an enum, in their order. */
+function pyFields(f, list, isEnum, depth = 0) {
+  if (depth > MAX_DEPTH) return [];
+  return list.flatMap((n) => {
+    if (PY_HOLDERS.has(n.type)) return pyFields(f, n.namedChildren, isEnum, depth + 1);
+    const a = n.type === 'expression_statement' ? n.firstNamedChild : null;
+    if (a?.type !== 'assignment' || !(isEnum || field(a, 'type'))) return [];
+    return pyBound(f, a).filter(pyOpen).map((name) => name + pyType(f, a));
+  });
+}
+
+/** Statements. `sc`: prefix (the class, with its dot), open (whether that class can be reached), tests (it holds tests), all (what __all__ lists). */
 function pyBlock(f, list, sc) {
   if (sc.depth > MAX_DEPTH) return;
   for (const n of list) {
@@ -475,18 +578,15 @@ function pyBlock(f, list, sc) {
       case 'type_alias_statement': {
         if (inClass) break;
         const name = /^\w+/.exec(textOf(f, field(n, 'left') || n))?.[0] || ''; // `type Pair[T] = …` is Pair
-        f.add({ name, kind: 'type', from: n, sig: f.sig(n.startIndex, n.endIndex), free: pyOpen(name) });
+        f.add({ name, kind: 'type', from: n, sig: f.text(n.startIndex, n.endIndex), free: pyOpen(name) });
         break;
       }
       case 'expression_statement': {
         const a = n.firstNamedChild;
         if (inClass || a?.type !== 'assignment') break;
-        const value = field(a, 'right'), names = [];
-        for (let x = a, i = 0; x?.type === 'assignment' && i < MAX_DEPTH; i++, x = field(x, 'right')) pyNames(f, field(x, 'left'), names); // a = b = 1
-        const lambda = value?.type === 'lambda' ? value : null;
-        const end = lambda ? field(lambda, 'body')?.startIndex : field(a, 'type') && value ? value.startIndex : null;
-        const sig = f.sig(a.startIndex, end ?? a.endIndex);
-        for (const name of names) f.add({ name, kind: lambda ? 'function' : 'const', from: n, sig, free: pyOpen(name) });
+        const value = field(a, 'right'), lambda = value?.type === 'lambda' ? value : null;
+        const code = lambda ? f.text(a.startIndex, field(lambda, 'body')?.startIndex ?? a.endIndex) : null;
+        for (const name of pyBound(f, a)) f.add({ name, kind: lambda ? 'function' : 'const', from: n, sig: code ?? name + pyType(f, a), free: sc.all.has(name) });
         break;
       }
       default:
@@ -500,33 +600,45 @@ function pyDefinition(f, n, outer, sc) {
   const inClass = !!sc.prefix, isClass = n.type === 'class_definition';
   const free = inClass ? sc.open && (pyOpen(name) || /^__\w+__$/.test(name)) : pyOpen(name); // __init__ is part of what a class offers
   const isTest = !isClass && name.startsWith('test_') && (!inClass || sc.tests);
-  f.add({ name: sc.prefix + name, kind: isClass ? 'class' : isTest ? 'test' : inClass ? 'method' : 'function', from: outer, sig: f.sig(outer.startIndex, body ? body.startIndex : n.endIndex), free });
-  if (!isClass || !body) return;
   const bases = field(n, 'superclasses')?.namedChildren || [];
+  const fields = isClass && body ? pyFields(f, body.namedChildren, bases.some((b) => /(^|\.)\w*(Enum|Flag)$/.test(textOf(f, b)))) : [];
+  const sig = isTest ? sc.prefix + name : f.text(outer.startIndex, body ? body.startIndex : n.endIndex) + (fields.length ? `{${fields.join(',')}}` : '');
+  f.add({ name: sc.prefix + name, kind: isClass ? 'class' : isTest ? 'test' : inClass ? 'method' : 'function', from: outer, sig, free });
+  if (!isClass || !body) return;
   const tests = name.startsWith('Test') || bases.some((b) => /(^|\.)\w*TestCase$/.test(textOf(f, b)));
-  pyBlock(f, body.namedChildren, { prefix: `${cut(sc.prefix + name)}.`, open: free, tests, depth: sc.depth + 1 });
+  pyBlock(f, body.namedChildren, { ...sc, prefix: `${cut(sc.prefix + name)}.`, open: free, tests, depth: sc.depth + 1 });
 }
 
 // ---------- the files of a scan ----------
 /**
  * Reads the leaves of every file in `files` that has a grammar, from under `root`, and writes them on the file
  * objects. `files` are the scan's, while it runs or from scan.json: { path, category, lang, h, tooLarge }.
- * Returns the marker (see the top of this file).
+ * Returns the marker (see the top of this file). A test sets other limits: `maxInAll` and readLeaves' `parseMs`.
  */
-export async function addLeaves(root, files) {
+export async function addLeaves(root, files, { maxInAll = MAX_IN_ALL, ...limits } = {}) {
   const marker = { version: LEAVES_VERSION, files: 0, count: 0, tests: 0, skipped: [], partial: [] };
   const todo = files.filter((f) => f.category === 'code' && grammarOf(f));
   const skip = (f, reason) => { delete f.leaves; delete f.outside; marker.skipped.push({ path: f.path, reason }); };
-  let dead = false; // the parser is of no use any more, and can't be started twice in a process
+  // `dead`: the parser is of no use any more. Another would need a second copy of its module, through an import() with
+  // a made-up address, and the supply-chain rules allow no import() (tests/supply-chain.test.mjs)
+  let dead = false, full = false, nameText = 0, realRoot = null;
+  try { realRoot = fs.realpathSync(root); } catch {}
   if (todo.length) try { await loadGrammars(new Set(todo.map(grammarOf))); } catch { dead = true; }
   for (const f of todo) {
     if (f.tooLarge) { skip(f, 'too-large'); continue; }
+    if (full) { skip(f, 'too-many-in-all'); continue; }
     if (dead) { skip(f, 'parser-failed'); continue; }
     let src;
-    try { src = fs.readFileSync(path.join(root, f.path), 'utf8'); } catch { skip(f, 'unreadable'); continue; }
+    try {
+      const real = fs.realpathSync(path.join(root, f.path)), rel = path.relative(realRoot, real);
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) { skip(f, 'outside-root'); continue; }
+      src = fs.readFileSync(real, 'utf8');
+    } catch { skip(f, 'unreadable'); continue; }
     if (f.h ? hash(src) !== f.h : src.length) { skip(f, 'changed'); continue; } // the scan gives an empty file no h
     try {
-      const { leaves, outside, partial } = readLeaves(src, grammarOf(f));
+      const { leaves, outside, partial } = readLeaves(src, grammarOf(f), limits);
+      nameText = leaves.reduce((n, l) => n + l.name.length + (l.as?.join('').length || 0), nameText);
+      if (marker.count + leaves.length > maxInAll || nameText > MAX_NAME_TEXT) { full = true; skip(f, 'too-many-in-all'); continue; }
       f.leaves = leaves; f.outside = outside;
       marker.files++; marker.count += leaves.length;
       for (const l of leaves) if (l.kind === 'test') marker.tests++;
@@ -542,9 +654,8 @@ export async function addLeaves(root, files) {
 /** What the scan says about the leaves. */
 export function leafLines(marker) {
   const { files, count, tests, skipped, partial } = marker;
-  const n = (x) => x.toLocaleString('en-US');
   const some = (list) => `${list.slice(0, 5).join(', ')}${list.length > 5 ? ` … and ${list.length - 5} more` : ''}`;
-  const out = [`LEAVES  ${n(count)} declarations in ${n(files)} file(s), ${n(tests)} of them test blocks`];
+  const out = [`LEAVES  ${num(count)} declarations in ${num(files)} file(s), ${num(tests)} of them test blocks`];
   if (skipped.length) out.push(`  ! no leaves for ${skipped.length} file(s): ${some(skipped.map((s) => `${s.path} (${SKIPPED[s.reason]})`))}`);
   if (partial.length) out.push(`  ${partial.length} file(s) with syntax the parser doesn't know, so a declaration may be missing: ${some(partial)}`);
   return out;

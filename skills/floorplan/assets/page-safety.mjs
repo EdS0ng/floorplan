@@ -30,13 +30,24 @@ export function scriptCode(src) {
 
 /**
  * fp2: a map's graph without its change plans, for a copy that leaves this computer: a plan is a note to the team,
- * and so is what the delta says about one. serve.mjs (Export) and build.mjs (--artifact) both use this, so the two
- * copies can't drift apart. Returns a new graph and leaves the one it is given alone.
+ * and so is what the delta says about one. Returns a new graph and leaves the one it is given alone.
  */
 export function withoutPlans({ plans, ...graph }) {
   if (!graph.delta) return graph;
   const { plan, unplanned, untouched, ...delta } = graph.delta;
   return { ...graph, delta };
+}
+
+/**
+ * fp2: what a copy that leaves this computer has instead of the map's graph: no plans, and no signature of a
+ * declaration (slot 7 of a row of `s`, see scripts/lib/graph-leaves.mjs). A signature is a hash, but a short one of a
+ * short text, so trying likely texts can find out what was hashed, and only a delta on this computer needs it. The
+ * slot stays, empty, so a row reads the same. serve.mjs (Export) and build.mjs (--artifact) both use this, so the two
+ * copies can't drift apart. Returns a new graph and leaves the one it is given alone.
+ */
+export function forSharing(graph) {
+  const bare = (row) => (row.length > 7 ? [...row.slice(0, 7), '', ...row.slice(8)] : row);
+  return { ...withoutPlans(graph), files: graph.files.map((f) => (f.s ? { ...f, s: f.s.map(bare) } : f)) };
 }
 
 const isEnd = (c) => c === undefined || /[\t\n\f\r />]/.test(c);

@@ -125,7 +125,7 @@ function createGraphQuery(G) {
       const rs = routesByFile.get(f.p) || [];
       if (rs.length) res.endpoints = rs.slice(0, 40).map((ri) => ({ id: 'r:' + ri, method: routes[ri].m, path: routes[ri].p, name: routes[ri].name }));
       const handlers = new Set(rs.map((ri) => routes[ri].h));
-      const ex = (leaf.has(f) ? [] : f.s || []).map((s, i) => [s, i]).filter(([s]) => !handlers.has(s[0]));
+      const ex = (leaf.has(f) ? [] : f.s || []).map((s, i) => [s, i]).filter(([s]) => !handlers.has(s[0])); // fp2: a file with declarations lists those
       if (ex.length) res.exports = ex.slice(0, 30).map(([s, i]) => `s:${f.p}#${i} ${s[0]} (${s[1]})`);
       Object.assign(res, connections(id, 20));
       // fp2: every one, in place of `exports`. Last, because the page cuts a long answer off at the end

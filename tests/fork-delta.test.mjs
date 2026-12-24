@@ -199,7 +199,7 @@ test('module: an interface changed, when another module imports the file', () =>
 });
 
 // scan.mjs runs before the temp folder has an architecture.json, so on both sides the build reads the leaves
-test('module: a signature changed in a file with leaves, and not a body, a private function or a file with a gap', () => {
+test('module: a signature changed in a file with leaves, and not a body or a private function; a file with a gap is named', () => {
   const TARIFF = 'export function fee(days: number): number;\nexport function fee(days: string): number;\nexport function fee(days: any) { return rate(days); }\nfunction rate(days: number) { return days; }\n';
   const USER = "import { fee } from '../../shared/tariff';\nexport const bill = () => fee(1);\n";
   /** The delta of a change to shared/tariff.ts, which another module imports. */
@@ -222,9 +222,63 @@ test('module: a signature changed in a file with leaves, and not a body, a priva
   const quiet = [
     after('return rate(days)', 'return rate(days) + 1'),
     after('rate(days: number)', 'rate(days: string)'),
-    after('days: string', 'days: boolean', { more: 'export const = ;\n' }), // syntax the parser doesn't know
   ];
-  for (const d of quiet) assert.deepEqual([d.altitude, d.interfaces, paths(d.files.edited)], ['code', [], ['shared/tariff.ts']]);
+  for (const d of quiet) assert.deepEqual([d.altitude, d.interfaces, paths(d.files.edited), d.warnings], ['code', [], ['shared/tariff.ts'], []]);
+  // syntax the parser doesn't know, and a file it leaves out: the change can't be seen, and the delta says so
+  for (const more of ['export const = ;\n', `const deep = ${'['.repeat(1500)}${']'.repeat(1500)};\n`]) {
+    const d = after('days: string', 'days: boolean', { more });
+    assert.deepEqual([d.altitude, d.interfaces], ['code', []]);
+    assert.deepEqual(d.warnings, ['Compared by the names of their exports only: 1 edited file (shared/tariff.ts). Their declarations are missing or incomplete on one side, so a changed signature there does not show.']);
+  }
+});
+
+/** The delta of a change to one file of the shared part, which `user` in another part imports. */
+const editOf = (file, was, now, user) => deltaOf((root) => {
+  for (const [p, text] of Object.entries({ [file]: was, ...user })) write(root, p, text);
+  commitAll(root, 'Before');
+  write(root, file, now);
+});
+
+test('module: a field of an exported class is an interface, and a value or the layout is not', () => {
+  const user = { 'server/loans/bill.ts': "import { Tariff } from '../../shared/tariff';\nexport const bill = () => new Tariff();\n" };
+  const WAS = 'export class Tariff {\n  rate: number = 1;\n}\nexport interface Rate { days: number }\nexport const FEE = 1;\n';
+  const field = editOf('shared/tariff.ts', WAS, WAS.replace('number = 1', 'string = "1"'), user);
+  assert.deepEqual([field.altitude, field.interfaces[0]?.changed], ['module', ['Tariff']]);
+  const quiet = editOf('shared/tariff.ts', WAS, WAS.replace('= 1', '= 2').replace('{ days: number }', '{\n  days: number;\n}').replace('FEE = 1', 'FEE = 2'), user);
+  assert.deepEqual([quiet.altitude, quiet.interfaces, quiet.warnings], ['code', [], []]);
+});
+
+test('module: the interface of a Python file: signatures and fields, and no variable that __all__ does not list', () => {
+  const user = { 'shared/__init__.py': '', 'server/loans/bill.py': 'from shared.tariff import fee\n\ndef bill():\n    return fee(1)\n' };
+  const WAS = '@dataclass\nclass Tariff:\n    days: int\n\ndef fee(days: int):\n    return days\n';
+  const of = (now) => editOf('shared/tariff.py', WAS, now, user);
+  assert.deepEqual(of(WAS.replace('days: int)', 'days: str)')).interfaces, [{ path: 'shared/tariff.py', node: 'base', added: [], removed: [], changed: ['fee'], usedBy: ['loans.ledger'] }]);
+  assert.deepEqual(of(WAS.replace('    days: int\n', '    days: str\n')).interfaces[0]?.changed, ['Tariff']);
+  const quiet = of(`import logging\n\nlogger = logging.getLogger(__name__)\n${WAS.replace('return days', 'return days + 1')}`);
+  assert.deepEqual([quiet.altitude, quiet.interfaces, quiet.warnings], ['code', [], []]);
+  assert.deepEqual(of(`__all__ = ["RATE", "fee"]\nRATE = 1\n${WAS}`).interfaces[0]?.added, ['RATE']);
+});
+
+test('a base whose map declares no lanes: its files are compared by name, so nothing looks newly exported', () => {
+  const d = deltaOf((root) => {
+    // the regexes find neither of these two, and the leaves find both
+    write(root, 'shared/rates.ts', 'export const { low, high } = table;\nexport default { low: 1 };\nexport function rate(days: number) {}\n');
+    write(root, 'shared/more.ts', 'export function more() {}\n');
+    write(root, 'server/loans/bill.ts', "import { low } from '../../shared/rates';\nimport { more } from '../../shared/more';\nexport const bill = () => more(low);\n");
+    const { lanes, ...arch } = ARCH;
+    writeJson(archFile(root), { ...arch, nodes: arch.nodes.map(({ lane, role, ...n }) => ({ ...n, kind: n.kind || lanes.find((l) => l.id === lane).kind })) });
+    commitAll(root, 'A map without lanes');
+    writeJson(archFile(root), ARCH);
+    write(root, 'shared/more.ts', 'export function more(n: number) {}\n');
+  });
+  assert.deepEqual(d.interfaces, []);
+  assert.match(d.warnings.join('\n'), /declares no lanes/);
+  assert.match(d.warnings.join('\n'), /names of their exports only: 1 edited file \(shared\/more\.ts\)/);
+});
+
+test('an edited file that grew too large to read is named, not passed over', () => {
+  const d = editOf('shared/tariff.ts', 'export function fee() {}\n', `export function fee(days: number) {}\n${'// more\n'.repeat(400000)}`, {});
+  assert.deepEqual([d.interfaces, d.warnings], [[], ['Too large to read, so what they export was not compared: 1 edited file (shared/tariff.ts).']]);
 });
 
 test('domain: a new link between domains, a new domain, and a domain in another role', () => {

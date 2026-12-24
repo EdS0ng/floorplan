@@ -18,7 +18,7 @@ import { compileGlob, globProblem, parseArgs, mapDir, unattendedMode, printJson,
 import { describedSince, isUnbuiltClone, lostKey } from './lib/tracked.mjs'; // fp2
 import { testLines } from './lib/tests.mjs'; // fp2
 import { maskSecrets } from './lib/health.mjs'; // fp2
-import { exportsIn, isLeaf, leafReport, rowsOf } from './lib/graph-leaves.mjs'; // fp2
+import { exportChange, leafReport } from './lib/graph-leaves.mjs'; // fp2
 import { callReport } from './lib/graph-calls.mjs'; // fp2
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -146,13 +146,13 @@ const newRoutesByFile = new Map();
 for (const r of scan.routes) { if (!newRoutesByFile.has(r.file)) newRoutesByFile.set(r.file, []); newRoutesByFile.get(r.file).push(`${r.method} ${r.path}`); }
 function changeNote(p, prevPath = p) {
   const o = before.get(prevPath), n = now.get(p);
-  const os = new Set(exportsIn(o.s).map((s) => s[0])), ns = new Set(o.s?.length && isLeaf(o.s[0]) && n.leaves ? exportsIn(rowsOf(n)).map((s) => s[0]) : (n.symbols || []).map((s) => s.name)); // fp2: exports out of the declarations, when the last map has them
-  const plus = [...ns].filter((x) => !os.has(x)), minus = [...os].filter((x) => !ns.has(x));
+  const exported = exportChange(o.s, old.meta?.leaves?.version, n), plus = exported?.added || [], minus = exported?.removed || []; // fp2
   const orr = new Set(oldRoutesByFile.get(prevPath) || []), nr = new Set(newRoutesByFile.get(p) || []);
   const rPlus = [...nr].filter((x) => !orr.has(x)).length, rMinus = [...orr].filter((x) => !nr.has(x)).length;
   const parts = [];
   if (plus.length) parts.push(`new exports: ${plus.slice(0, 6).join(', ')}${plus.length > 6 ? '…' : ''}`);
   if (minus.length) parts.push(`removed exports: ${minus.slice(0, 6).join(', ')}${minus.length > 6 ? '…' : ''}`);
+  if (!exported) parts.push('its exports could not be compared with the last map'); // fp2
   if (rPlus) parts.push(`${rPlus} new route(s)`);
   if (rMinus) parts.push(`${rMinus} removed route(s)`);
   if (!parts.length) parts.push('docstring or structure changed');

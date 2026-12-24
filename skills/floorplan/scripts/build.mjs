@@ -14,7 +14,7 @@ import { compileGlob, globProblem, parseArgs, fmtNum, mapDir, keepOutOfGit, toPo
 import { gitMode, gitModeError, AUTHORED_NOTE } from './lib/tracked.mjs'; // fp2
 import { fallbackFileName, fallbackRouteName, routeKey, jargonIn } from './lib/names.mjs';
 import { buildHealth, withDismissed, dismissalFor, maskSecrets } from './lib/health.mjs';
-import { scriptJson, scriptCode, withPolicy, editorTemplate, withoutPlans } from '../assets/page-safety.mjs'; // fp2: withoutPlans
+import { scriptJson, scriptCode, withPolicy, editorTemplate, forSharing } from '../assets/page-safety.mjs'; // fp2: forSharing
 import { buildPlanHealth } from './lib/blueprint.mjs';
 import { buildScreens } from './lib/screens.mjs';
 import { writeClaudeMd } from './lib/claudemd.mjs';
@@ -702,7 +702,7 @@ fs.writeFileSync(path.join(outDir, 'index.html'), html);
 // --artifact: a copy to publish to the Claude app, without this machine's absolute path (editor links)
 // (and without the reasons on dismissed health issues, which are notes to self)
 const sharedHealth = graph.health?.dismissed ? { ...graph.health, dismissed: graph.health.dismissed.map(({ reason, ...d }) => d) } : graph.health;
-if (args.artifact) fs.writeFileSync(path.join(outDir, 'artifact.html'), page({ ...withoutPlans(graph), ...(sharedHealth ? { health: sharedHealth } : {}), meta: { ...graph.meta, root: null, agent: 'claude' } })); // fp2: withoutPlans, as Export does
+if (args.artifact) fs.writeFileSync(path.join(outDir, 'artifact.html'), page({ ...forSharing(graph), ...(sharedHealth ? { health: sharedHealth } : {}), meta: { ...graph.meta, root: null, agent: 'claude' } })); // fp2: forSharing, as Export does
 // Self-contained helpers next to the map: ask questions through the Claude Code CLI or Codex (serve.mjs)
 // and the graph lookups it hands to them (query.mjs). They need only Node, not this skill.
 fs.writeFileSync(path.join(outDir, 'query.mjs'), `${graphQuery}

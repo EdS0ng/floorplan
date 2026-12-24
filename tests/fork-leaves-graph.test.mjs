@@ -12,7 +12,8 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { SKILL, lib, makeProject, run, scanAndBuild, readJson, writeJson, readGraph, cleanup } from './helpers.mjs';
 
-const { exportsIn, interfaceDiff, leafReport, rowsOf } = await lib('graph-leaves.mjs');
+const { exportChange, exportsIn, interfaceDiff, leafReport, rowsOf } = await lib('graph-leaves.mjs');
+const { LEAVES_VERSION } = await lib('leaves.mjs');
 const { scriptBlocks } = await import(new URL('../skills/floorplan/assets/page-safety.mjs', import.meta.url));
 const ELK = createRequire(import.meta.url)(path.join(SKILL, 'assets', 'vendor', 'elk.bundled.js'));
 const EXT_SRC = fs.readFileSync(path.join(SKILL, 'assets', 'leaves-ext.js'), 'utf8');
@@ -113,6 +114,58 @@ test('without lanes, `s` is what the scan’s regexes found, and nothing speaks 
   assert.deepEqual(plainGraph.flows[0].steps.map((s) => s.note), ['total', 'pack', 'open'], 'refs find exports only');
 });
 
+test('lanes taken out of architecture.json, and a build with no new scan: the map is the one without lanes', () => {
+  const r = makeProject(FILES, { arch: ARCH });
+  try {
+    run('scan.mjs', r);
+    writeJson(path.join(r, 'floorplan', 'architecture.json'), PLAIN);
+    writeJson(path.join(r, 'floorplan', 'custom-flows.json'), FLOWS);
+    assert.doesNotMatch(run('build.mjs', r, '--no-claude-md'), /LEAVES/);
+    const g = readGraph(r), dir = path.join(r, 'floorplan');
+    assert.ok(readJson(path.join(dir, '.cache', 'scan.json')).leaves, 'the scan still has them');
+    assert.deepEqual(g.files.map((f) => f.s), plainGraph.files.map((f) => f.s));
+    assert.deepEqual(g.flows, plainGraph.flows);
+    assert.ok(!('leaves' in g.meta));
+    for (const file of ['graph.json', 'index.html']) assert.ok(!fs.readFileSync(path.join(dir, file), 'utf8').includes(KEY), file);
+  } finally { cleanup(r); }
+});
+
+test('no copy to share holds a signature, and its rows are otherwise the same', () => {
+  const dir = path.join(shop, 'floorplan'), copy = path.join(shop, 'copy.html');
+  run('build.mjs', shop, '--no-claude-md', '--artifact');
+  execFileSync(process.execPath, [path.join(dir, 'serve.mjs'), '--export', copy, '--include', 'flows,notes,recent,health'], { cwd: shop });
+  const local = readGraph(shop), sigs = local.files.flatMap((f) => (f.s || []).map((s) => s[7]).filter(Boolean));
+  assert.equal(sigs.length, 14);
+  for (const file of [copy, path.join(dir, 'artifact.html')]) {
+    const html = fs.readFileSync(file, 'utf8'), block = scriptBlocks(html).find((b) => b.body.startsWith('window.FLOORPLAN = '));
+    const { files } = JSON.parse(block.body.slice('window.FLOORPLAN = '.length, -1));
+    for (const sig of sigs) assert.ok(!html.includes(sig), `${file} holds ${sig}`);
+    assert.deepEqual(files.map((f) => f.s), local.files.map((f) => f.s?.map((s) => (s.length > 5 ? [...s.slice(0, 7), '', ...s.slice(8)] : s))));
+  }
+  for (const file of ['graph.json', 'index.html']) assert.ok(fs.readFileSync(path.join(dir, file), 'utf8').includes(sigs[0]), `${file} keeps them, for the delta`);
+});
+
+test('leaves from a scan that floorplan did not write: whole ones are made the right type, the rest is left out', () => {
+  const ok = { name: 'a', kind: 'const', line: 1, end: 2, exported: true, sig: 'a'.repeat(12) }, row = ['a', 'const', 1, 0, '', 2, 1, ok.sig];
+  assert.deepEqual(rowsOf({ leaves: [ok, { ...ok, line: '1', end: 2.9, exported: 'yes', more: 1 }] }), [row, ['a', 'const', 1, 0, '', 2, 0, ok.sig]]);
+  const bad = [null, 7, {}, [], { ...ok, name: '' }, { ...ok, name: ['a'] }, { ...ok, kind: '<b>' }, { ...ok, kind: 'constructor' }, { ...ok, line: '1"><img>' }, { ...ok, line: 0 }, { ...ok, line: 5 }, { ...ok, end: null }, { ...ok, end: 1e99 }, { ...ok, sig: '<b>' }, { ...ok, sig: undefined }, { ...ok, as: 'b' }, { ...ok, as: [{}] }];
+  assert.deepEqual(rowsOf({ leaves: [...bad, ok] }), [row]);
+  assert.deepEqual(rowsOf({ leaves: 'x', symbols: [{ name: 'a', kind: 'const', line: 1 }] }), [['a', 'const', 1, 0, '']]);
+
+  const r = makeProject(FILES, { arch: ARCH });
+  try {
+    run('scan.mjs', r);
+    const file = path.join(r, 'floorplan', '.cache', 'scan.json'), scan = readJson(file);
+    Object.assign(scan.files.find((f) => f.path === 'web/till.ts'), { leaves: bad, outside: '<b>' });
+    Object.assign(scan.leaves, { skipped: [null, { path: 'web/round.ts', reason: '<b>' }, { path: 'web/page.ts', reason: 'constructor' }], partial: 'x' });
+    writeJson(file, scan);
+    run('build.mjs', r, '--no-claude-md');
+    const g = readGraph(r);
+    assert.deepEqual([g.meta.leaves.skipped, g.meta.leaves.partial, g.meta.leaves.outside], [[], [], 1]);
+    assert.deepEqual(names(g, 'web/till.ts'), ['pack', 'round'], 'only the lists of names it exports, which are not leaves');
+  } finally { cleanup(r); }
+});
+
 test('the LEAVES line and --json: the count, the tests, and the code outside, without the tests’ own', () => {
   assert.match(out, /^LEAVES  14 declarations in 5 files, 2 test blocks among them · 4 lines of code outside declarations and imports, tests not counted$/m);
   const r = JSON.parse(run('build.mjs', shop, '--no-claude-md', '--check', '--json')).leaves;
@@ -129,7 +182,7 @@ test('files the parser gave up on, or did not fully know, are named; the first k
   const r = makeProject({ 'web/deep.ts': `export const deep = ${'['.repeat(5000)}${']'.repeat(5000)};\n`, 'web/odd.ts': 'export function fine() {}\nexport const = ;\n' }, { arch: ARCH });
   try {
     const text = scanAndBuild(r), g = readGraph(r);
-    assert.match(text, /^  ! no declarations read in 1 file, so only the exports show: web\/deep\.ts \(brackets nested too deep\)$/m);
+    assert.match(text, /^  ! no declarations read in 1 file, so only the exports show: web\/deep\.ts \(left out as a precaution: over 1,000 brackets open at once, also counting those in strings, comments and regular expressions\)$/m);
     assert.match(text, /^  ! 1 file with syntax the parser doesn't know, so a declaration may be missing: web\/odd\.ts$/m);
     assert.deepEqual(fileOf(g, 'web/deep.ts').s, [['deep', 'const', 1, 0, '']]);
     assert.deepEqual([g.meta.leaves.skipped, g.meta.leaves.partial], [[{ path: 'web/deep.ts', reason: 'too-deep' }], ['web/odd.ts']]);
@@ -148,9 +201,11 @@ test('a scan made before architecture.json has no leaves, and the build reads th
     assert.equal(fs.readFileSync(scanFile, 'utf8'), before, 'the scan is left as it was');
     // leaves of another version of the reader are read again too
     const scan = JSON.parse(before);
-    scan.leaves = { version: 0, files: 0, count: 0, tests: 0, skipped: [], partial: [] };
+    scan.leaves = { version: 0, files: 1, count: 1, tests: 0, skipped: [], partial: [] };
+    for (const f of scan.files) if (/\.ts$/.test(f.path)) Object.assign(f, { leaves: [{ name: 'stale', kind: 'const', line: 1, end: 1, exported: true, sig: '0'.repeat(12) }], outside: 99 });
     writeJson(scanFile, scan);
-    assert.match(run('build.mjs', r, '--no-claude-md'), /^LEAVES  14 declarations in 5 files/m);
+    assert.match(run('build.mjs', r, '--no-claude-md'), /^LEAVES  14 declarations in 5 files.* · 4 lines of code outside/m);
+    assert.deepEqual(readGraph(r).files.map((f) => f.s), graph.files.map((f) => f.s));
   } finally { cleanup(r); }
 });
 
@@ -201,6 +256,27 @@ test('a refresh notes changed exports, not declarations that were never exported
     run('refresh.mjs', r, '--no-claude-md');
     assert.equal(readJson(store).files['web/till.ts'].review, 'new exports: late; removed exports: pack');
   } finally { cleanup(r); }
+});
+
+test('a refresh says nothing of exports when only one of the two maps has the declarations of a file', () => {
+  // the regexes miss `price` and `tax`, so next to them the declarations always look as if there had been more
+  const SRC = 'export const { price, tax } = shop;\nexport function sell() {}\n', deep = `const deep = ${'['.repeat(1500)}${']'.repeat(1500)};\n`;
+  const r = makeProject({ ...FILES, 'web/sale.ts': SRC }, { arch: ARCH });
+  try {
+    scanAndBuild(r);
+    const store = path.join(r, 'floorplan', 'descriptions', 'web.json');
+    writeJson(store, { files: { 'web/sale.ts': { name: 'Sale', description: 'The sale.' } } });
+    run('build.mjs', r, '--no-claude-md');
+    const review = (src) => { fs.writeFileSync(path.join(r, 'web/sale.ts'), src); run('refresh.mjs', r, '--no-claude-md'); return readJson(store).files['web/sale.ts'].review; };
+    assert.equal(review(`${SRC}export function late() {}\n${deep}`), 'its exports could not be compared with the last map');
+    assert.equal(review(`${SRC}export function gone() {}\n`), 'new exports: gone; removed exports: late', 'the regexes on both sides');
+    assert.equal(review(SRC), 'removed exports: gone');
+  } finally { cleanup(r); }
+  const f = { symbols: [{ name: 'b', kind: 'const', line: 1 }], leaves: [{ name: 'b', kind: 'const', line: 1, end: 1, exported: true, sig: '0'.repeat(12) }] };
+  const was = [['a', 'const', 1, 0, '', 1, 1, '0'.repeat(12)]];
+  assert.equal(exportChange(was, LEAVES_VERSION - 1, f), null, 'another version of the leaves');
+  assert.deepEqual(exportChange(was, LEAVES_VERSION, f), { added: ['b'], removed: ['a'] });
+  assert.deepEqual(exportChange(undefined, LEAVES_VERSION, f), { added: ['b'], removed: [] });
 });
 
 test('query.mjs: find and show give the kind, the lines and whether it is exported', () => {
@@ -356,5 +432,9 @@ test('interfaceDiff: names and signatures, over every overload, by the names imp
   // where the parser had a gap, only the names the regexes found count
   assert.equal(diff(SELL, SELL.replace('number', 'string'), true), null);
   assert.deepEqual(diff(SELL, `${SELL}\nexport const b = 1;`, true), { added: ['b'], removed: [] });
+  // one side has no leaves at all: the file had no declaration, or its map has no lanes
+  const PATTERN = 'export const { a } = b;\nexport function c() {}', flat = { s: [['c', 'function', 2, 0, '']], names: ['c'] };
+  assert.equal(interfaceDiff(flat, file(PATTERN), false), null);
+  assert.equal(interfaceDiff({ names: ['c'] }, file(PATTERN), false), null);
   assert.equal(interfaceDiff({ s: file(SELL).s }, { s: [['other', 'function', 1, 0, '']] }, false), null, 'and without those names nothing is said');
 });
