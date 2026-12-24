@@ -632,6 +632,7 @@ const viewerModel = () => {
     'const dirname = (p) => p.includes(\'/\') ? p.slice(0, p.lastIndexOf(\'/\')) : \'\';',
     'const plural = (n, w) => `${n} ${w}${n === 1 ? \'\' : \'s\'}`;',
     'const symIcon = () => \'function\';',
+    fs.readFileSync(path.join(SKILL, 'assets', 'leaves-ext.js'), 'utf8'), 'const Leaf = floorplanLeaves();',
     viewerPart('// ======================= model =======================', 'const chainCache'),
     viewerPart('function cardFoot(item) {', '/** Extra height a card needs'),
     viewerPart('const index = [', 'const pal = '),

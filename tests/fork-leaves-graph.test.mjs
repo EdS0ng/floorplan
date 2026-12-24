@@ -315,8 +315,8 @@ test('leaves-ext.js is a plain script with one name of its own, carried by the p
 });
 
 /** A built page's own model, boards, layout and side panel, run in Node with only the browser stood in for. */
-function openPage(root, technical = true) {
-  const html = fs.readFileSync(path.join(root, 'floorplan', 'index.html'), 'utf8'), G = readGraph(root);
+function openPage(root, technical = true, { file = path.join(root, 'floorplan', 'index.html'), G = readGraph(root) } = {}) {
+  const html = fs.readFileSync(file, 'utf8');
   const scripts = scriptBlocks(html).map((b) => b.body);
   for (const s of scripts) assert.doesNotThrow(() => new vm.Script(s));
   const cut = (from, to) => { const a = html.indexOf(from), b = html.indexOf(to, a + 1); assert.ok(a >= 0 && b > a, `the page has "${from}"`); return html.slice(a, b); };
@@ -349,6 +349,18 @@ test('a file’s board: an import points at the exported declaration it names, a
   assert.ok(ends(view).some((e) => e.startsWith(`${id('Till.sell')} > x:out:`) && e.endsWith('http')), ends(view).join('\n'));
   const f = page.files.get('web/till.ts');
   assert.deepEqual([4, 9, 12, 13, 15, 22, 1].map((line) => page.enclosingSymbol(f, line)), [id('ask'), id('total', 2), id('Till'), id('Till.#count'), id('Till.sell'), null, null]);
+});
+
+test('on a copy to share, where no row has a signature, a request still leaves the declaration around its line', async () => {
+  const copy = path.join(shop, 'copy.html');
+  execFileSync(process.execPath, [path.join(shop, 'floorplan', 'serve.mjs'), '--export', copy], { cwd: shop });
+  const block = scriptBlocks(fs.readFileSync(copy, 'utf8')).find((b) => b.body.startsWith('window.FLOORPLAN = '));
+  const G = JSON.parse(block.body.slice('window.FLOORPLAN = '.length, -1)), page = openPage(shop, true, { file: copy, G }), id = (n, nth) => idOf(graph, 'web/till.ts', n, nth);
+  assert.ok(G.files.every((f) => (f.s || []).every((s) => !s[7])));
+  const view = await board(page, 'f:web/till.ts');
+  assert.ok(ends(view).some((e) => e.startsWith(`${id('Till.sell')} > x:out:`) && e.endsWith('http')), ends(view).join('\n'));
+  // and line 20, `export { round };`, is in no declaration, here and on the map itself
+  for (const f of [page.files.get('web/till.ts'), openPage(shop).files.get('web/till.ts')]) assert.deepEqual([4, 9, 15, 20].map((line) => Leaf.around(f, line)), [1, 4, 7, -1]);
 });
 
 test('with technical detail off, a board draws no line to a card that is not on it', async () => {

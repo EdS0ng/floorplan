@@ -9,7 +9,7 @@
 // leafLines(marker)            — the LEAVES lines of a scan summary.
 //
 // On a file that was read (a file with a grammar that was not read has neither, and is in marker.skipped):
-//   leaves:  [{ name, kind, line, end, exported, sig, as? }], in file order, a class before its methods
+//   leaves:  [{ name, kind, line, end, exported, sig, as?, static? }], in file order, a class before its methods
 //     name      a method is Class.method, a namespace member Space.name, a test "describe title > test title",
 //               and a default export with no name is "default". A name never holds code: a title that is worked out
 //               is "(computed)", what a template puts in is "${…}", and a member with such a key is "[…]"
@@ -24,6 +24,7 @@
 //                 test               its name
 //               A default value of a parameter and an argument of a decorator are in it: they are written before the body
 //     as        the names importers use, only when that is not just `name`: ["b"] for `export { a as b }`
+//     static    true on a static method, and otherwise not there: a class can have two methods of one name
 //   outside: how many lines of code are in no leaf and in no import
 // The marker: { version, files, count, tests, skipped: [{ path, reason }], partial: [path] }. A reason is a key
 // of SKIPPED. A partial file has syntax the grammar doesn't know, so some of its leaves may be missing.
@@ -37,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { Parser, Language } from '../../assets/vendor/tree-sitter/web-tree-sitter.mjs';
 
 /** Goes up when the same source would give other leaves, so a build can tell an old scan from a current one. */
-export const LEAVES_VERSION = 2;
+export const LEAVES_VERSION = 3;
 export const LEAF_KINDS = ['function', 'class', 'method', 'const', 'type', 'test'];
 
 // ---------- limits ----------
@@ -213,10 +214,10 @@ class SourceFile {
    * then can (false for a private member), and `free` that they can in any case. `as` is the name it is exported by
    * on the spot, and not by a list further down.
    */
-  add({ name, kind, from, to, sig, top, open = true, free = false, own = false, as = null }) {
+  add({ name, kind, from, to, sig, top, open = true, free = false, own = false, as = null, fixed = false }) {
     if (!name) return; // a name the grammar made up to get past an error
     if (this.found.length >= MAX_LEAVES) throw new Skip('too-many');
-    this.found.push({ name: cut(name), kind, ...this.cover(from, to), sig: signature(sig), top, open, free, own, as });
+    this.found.push({ name: cut(name), kind, ...this.cover(from, to), sig: signature(sig), top, open, free, own, as, fixed });
   }
 
   /** `name` is exported as `as`. */
@@ -230,11 +231,11 @@ class SourceFile {
 
   finish() {
     let count = 0; // of names: many declarations of one name would each repeat all the names it is exported by
-    const leaves = this.found.map(({ name, kind, line, end, sig, top, open, free, own, as: here }) => {
+    const leaves = this.found.map(({ name, kind, line, end, sig, top, open, free, own, as: here, fixed }) => {
       const later = this.exports.get(top), names = here ? new Set([here, ...(later || [])]) : later;
       const as = own && names && !(names.size === 1 && names.has(top)) ? [...names].map(cut) : null;
       if ((count += as?.length || 1) > MAX_LEAVES) throw new Skip('too-many');
-      return { name, kind, line, end, exported: free || (open && !!names), sig, ...(as ? { as } : {}) };
+      return { name, kind, line, end, exported: free || (open && !!names), sig, ...(as ? { as } : {}), ...(fixed ? { static: true } : {}) };
     });
     let depth = 0, outside = 0;
     this.lines.forEach((l, i) => { depth += this.edges[i]; if (!depth && /\S/.test(l)) outside++; });
@@ -470,7 +471,7 @@ function tsMembers(f, body, owner, { top, open, free }, depth = 0) {
     if (!name || name.startIndex === name.endIndex) continue;
     const hidden = isPrivate(m, name);
     const end = field(fn || m, 'body');
-    f.add({ name: `${cut(owner)}.${memberName(f, name)}`, kind: 'method', from, to: m, sig: f.text(from.startIndex, end ? end.startIndex : m.endIndex), top, open: open && !hidden, free: free && !hidden });
+    f.add({ name: `${cut(owner)}.${memberName(f, name)}`, kind: 'method', from, to: m, sig: f.text(from.startIndex, end ? end.startIndex : m.endIndex), top, open: open && !hidden, free: free && !hidden, fixed: hasToken(m, 'static') });
   }
 }
 

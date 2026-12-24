@@ -140,7 +140,9 @@ function createGraphQuery(G) {
       const m = /^s:(.*)#(\d+)$/.exec(id); const f = files.get(m[1]); const s = f.s[+m[2]];
       res.file = { id: 'f:' + f.p, name: f.name };
       res.importedBy = G.links.filter((l) => l.b === 'f:' + f.p && (l.names || []).some((nm) => leaf.is(s) ? leaf.offers(s, nm) : nm === s[0] || (nm === 'default' && s[3]))).slice(0, 25).map((l) => brief(l.a)); // fp2: leaf
-      if (calls.on && leaf.is(s)) { // fp2: who refers to it and what it refers to, each with how often
+      const known = calls.known(f.p); // fp2: who refers to it and what it refers to, each with how often, or why nobody can say
+      if (known && known !== 'yes') res.callsMissing = known;
+      else if (known && leaf.is(s)) {
         for (const [key, list] of Object.entries(calls.of(id))) {
           res[key] = list.slice(0, 40).map((c) => ({ ...brief(c.id), count: c.count, ...(c.test ? { test: true } : {}) }));
           if (list.length > 40) res[key === 'callers' ? 'moreCallers' : 'moreCallees'] = list.length - 40;

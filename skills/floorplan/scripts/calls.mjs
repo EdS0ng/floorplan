@@ -122,15 +122,16 @@ async function makeIndex(dir, indexer, projects, seconds) {
 }
 
 /**
- * Fails when the index lacks a project that was asked for: the indexer ends well when it could read only some of them.
- * A project counts as read when a file of its own is in the index, or, when the indexer named no error, any file in
- * its folder: a tsconfig.json can hold nothing but references to the projects below it.
+ * Fails when the index lacks a project that was asked for and the indexer named an error: it ends well when it could
+ * read only some of them. Without an error, such a tsconfig.json covers no file, as when a package has only a config
+ * file outside its `include`. Returns those. One with any file of the index in its folder isn't among them: it can hold
+ * nothing but references to the projects below it.
  */
 function checkProjects({ index, said }, projects, projectOf) {
   const paths = index.documents.map((d) => toPosix(d.path)), own = new Set(paths.map(projectOf)), failed = /^\s*error\b/im.test(`${said.out}\n${said.err}`);
   const lacking = projects.filter((p) => !own.has(p) && (failed || !paths.some((x) => p === '.' || x.startsWith(`${p}/`))));
-  if (!lacking.length) return;
   const names = lacking.map((p) => toPosix(path.join(p, 'tsconfig.json')));
+  if (!lacking.length || !failed) return names;
   throw new Stop([`${INDEXER} read nothing in ${lacking.length} of ${projects.length} TypeScript project(s): ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` … and ${names.length - 5} more` : ''}. Such a tsconfig.json has an error, or covers no file. The last it said:`, ...lastLines(said)].join('\n'));
 }
 
@@ -198,7 +199,7 @@ async function makeCalls(dir, archFile, scanFile, seconds) {
   fs.mkdirSync(path.join(dir, '.cache'), { recursive: true });
   const started = performance.now();
   const made = await makeIndex(dir, indexer, projects, seconds), { index } = made;
-  checkProjects(made, projects, projectOf);
+  const empty = checkProjects(made, projects, projectOf);
   const indexed = performance.now();
   const steady = new Set(files.filter((f) => text.get(f.path) && hashOf(root, f.path) === text.get(f.path)).map((f) => f.path)); // not edited meanwhile
   const known = scan.leaves?.version === LEAVES_VERSION;
@@ -208,6 +209,7 @@ async function makeCalls(dir, archFile, scanFile, seconds) {
   if (!index.documents.some((d) => text.has(toPosix(d.path)))) throw new Stop(`${INDEXER} read ${index.documents.length} files, and none of them is on the map.`);
   // links between declarations are never this rare, so then the symbols were not understood
   const uses = index.documents.filter((d) => seen.has(toPosix(d.path))).reduce((n, d) => n + d.occurrences.filter((o) => !o.definition).length, 0), warnings = [];
+  if (empty.length) warnings.push(`${empty.length} TypeScript project(s) with no files: ${empty.slice(0, 5).join(', ')}${empty.length > 5 ? ` … and ${empty.length - 5} more` : ''}. Such a tsconfig.json is valid and covers no file`);
   if (!links.length && uses >= 20) warnings.push(`the index has ${uses.toLocaleString('en-US')} uses of names, and not one became a call link. Floorplan may not understand what this version of ${INDEXER} writes`);
 
   const covered = files.filter((f) => seen.has(f.path)).map((f) => f.path), uncovered = files.filter((f) => !seen.has(f.path)).map((f) => f.path);

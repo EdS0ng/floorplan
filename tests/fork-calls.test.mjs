@@ -20,6 +20,7 @@ const ELK = createRequire(import.meta.url)(path.join(SKILL, 'assets', 'vendor', 
 const FIXTURES = path.join(REPO, 'tests', 'fixtures');
 const SCIP = path.join(FIXTURES, 'toy-shop.scip'), INDEX = fs.readFileSync(SCIP);
 const EXT_SRC = fs.readFileSync(path.join(SKILL, 'assets', 'calls-ext.js'), 'utf8');
+const LEAF = new Function(`${fs.readFileSync(path.join(SKILL, 'assets', 'leaves-ext.js'), 'utf8')}\nreturn floorplanLeaves();`)();
 const NAME_SCIP = path.join(FIXTURES, 'toy-name.scip'), NAME_INDEX = fs.readFileSync(NAME_SCIP);
 const WIN = process.platform === 'win32';
 
@@ -229,12 +230,15 @@ test('a package with a space in its name has links, and two methods with one nam
   assert.equal(files.get('src/paint.ts').leaves[mix[3]].line, 17);
 });
 
-test('two methods with one name next to each other are told apart when the leaves say which is static', () => {
+test('two methods with one name next to each other are told apart, because the leaves say which is static', () => {
+  // the symbol is the one toy-name.scip has for the two makes of its Brush, where another method is in between
   const src = 'class Brush {\n  static make() {}\n  make() {}\n  use() { this.make(); }\n}\n', symbol = 'scip-typescript npm toy 1.0.0 `a.ts`/Brush#make().';
   const files = leavesOf({ 'a.ts': src }), at = (line, col, definition) => ({ symbol, definition, range: [line, col, line, col + 4] });
   const links = () => said(mapCalls({ documents: [{ path: 'a.ts', occurrences: [at(1, 9, true), at(2, 2, true), at(3, 15, false)] }] }, files, () => '.').links, files);
-  files.get('a.ts').leaves[1].static = true;
+  assert.deepEqual(files.get('a.ts').leaves.map((l) => l.static), [undefined, true, undefined, undefined]);
   assert.deepEqual(links(), []);
+  delete files.get('a.ts').leaves[1].static;
+  assert.deepEqual(links(), ['a.ts Brush.use > a.ts Brush.make'], 'else they are taken for overloads');
 });
 
 // ---------- calls.mjs ----------
@@ -381,10 +385,13 @@ test('an index without one of the projects does not replace a good one', posix, 
     assert.match(r.err, /read nothing in 1 of 2 TypeScript project\(s\): more\/tsconfig\.json\./);
     assert.match(r.err, /error TS5083: Cannot read file 'more\/missing\.json'/);
     assert.equal(fs.readFileSync(file, 'utf8'), was);
-    // a tsconfig.json that is fine and covers no file: the same, because nothing tells the two apart for sure
+    // a tsconfig.json that is fine and covers no file: the indexer names no error, and the rest goes on
     fs.writeFileSync(config, '{ "include": ["nothing"] }');
-    assert.match(calls(root, [], { scip: SCIP }).err, /read nothing in 1 of 2 .* more\/tsconfig\.json/);
-    assert.equal(fs.readFileSync(file, 'utf8'), was);
+    const empty = callsJson(root, [], { scip: SCIP });
+    assert.deepEqual([empty.code, empty.on, empty.links, empty.files.notIndexed], [0, true, 39, ['more/a.ts', 'scripts/release.ts']]);
+    assert.deepEqual(empty.warnings, ['1 TypeScript project(s) with no files: more/tsconfig.json. Such a tsconfig.json is valid and covers no file']);
+    assert.match(empty.report, /^ {2}! 1 TypeScript project\(s\) with no files: more\/tsconfig\.json\./m);
+    assert.equal(callsJson(root, [], { scip: SCIP }).upToDate, true, 'and is no reason to run again');
   } finally { cleanup(root); }
 });
 
@@ -746,16 +753,52 @@ test('a big file’s board is capped, so it is laid out in time', posix, async (
   G.calls = file.s.flatMap((_, i) => [1, 7, 31, 53].map((step) => [file.p, i, file.p, (i + step) % N, 1]));
   const view = await board(openPage(shop, { G }), 'f:src/greet.ts');
   const cards = new Set(callLines(view).flatMap((e) => [e.a, e.b]));
-  assert.ok(callLines(view).length > 20 && callLines(view).length <= 100, `${callLines(view).length} lines`);
+  assert.ok(callLines(view).length > 60 && callLines(view).length <= 100, `${callLines(view).length} lines`);
   assert.ok(cards.size <= 40, `${cards.size} cards`);
+  assert.deepEqual([view.hidden, view.cut], [N - cards.size, N - cards.size]);
+});
+
+/** greet.ts with `names` as its functions and `rows` of [from, to, count] between them, on the toy shop's map. */
+function greetWith(names, rows) {
+  const G = structuredClone(graph), file = G.files.find((f) => f.p === 'src/greet.ts');
+  file.s = names.map((n, i) => [n, 'function', i + 1, 0, '', i + 1, 1, 'aaaaaaaaaaaa']);
+  G.calls = rows.map(([a, b, n = 1]) => [file.p, a, file.p, b, n]);
+  return G;
+}
+const leftText = (view, G) => LEAF.left(G.files.find((f) => f.p === 'src/greet.ts'), view);
+
+test('forty-one functions that share two helpers: lines are drawn, the most used first, and the page says what it left out', posix, async () => {
+  const N = 41, names = [...Array.from({ length: N }, (_, i) => `part${i}`), 'one', 'two', 'alone'];
+  const G = greetWith(names, Array.from({ length: N }, (_, i) => [[i, N], [i, N + 1, i === 40 ? 9 : 1]]).flat());
+  const page = openPage(shop, { G }), view = await board(page, 'f:src/greet.ts'), lines = callLines(view);
+  assert.equal(lines.length, 76, 'thirty-eight callers and both helpers');
+  assert.ok(lines.some((e) => e.a.endsWith('#40') && e.w === 9));
+  assert.deepEqual([view.hidden, view.cut], [4, 3]);
+  assert.equal(leftText(view, G), 'This board shows the call links used most. 3 more declarations with call links are listed in the details panel. 1 more declaration has no connection of the kinds shown here; it\'s listed in the details panel.');
+  // with "Calls" off nothing was cut, and nothing says that these are unused
+  page.state.kinds.call = false;
+  const off = await board(page, 'f:src/greet.ts');
+  assert.deepEqual([off.cut, off.hidden], [0, 44]);
+  assert.equal(leftText(off, G), "44 more declarations have no connection of the kinds shown here; they're listed in the details panel.");
+  assert.equal(LEAF.left({ s: [['a', 'function', 1, 0, '']] }, { hidden: 3, cut: 0 }), "3 more exports aren't imported by name anywhere; they're listed in the details panel.");
+  assert.equal(LEAF.left(undefined, { hidden: 0 }), '');
+});
+
+test('where a call line and an import line join the same two cards, the call line stays', posix, async () => {
+  const page = openPage(shop), of = (view, k) => view.edges.filter((e) => e.k === k).map((e) => `${e.a} > ${e.b}`), view = await board(page, 'f:src/money.ts');
+  assert.ok(of(view, 'call').length);
+  assert.deepEqual(of(view, 'import').filter((x) => of(view, 'call').includes(x)), []);
+  page.state.kinds.call = false;
+  const off = await board(page, 'f:src/money.ts');
+  assert.ok(of(off, 'import').some((x) => of(view, 'call').includes(x)), 'it is back when calls are not shown');
 });
 
 /** What 28-calls.js adds to the panel of an item, with a stand-in for window.Floorplan. */
 function panelOf(G, item) {
   let section = null;
   const h = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  const info = (id) => { const m = /^s:(.*)#(\d+)$/.exec(id); return m ? { type: 'symbol', name: G.files.find((f) => f.p === m[1]).s[+m[2]][0], path: m[1] } : { type: 'file' }; };
-  const context = { window: { Floorplan: { graph: G, h, hk: h, info, addPanelSection: (kind, fn) => { section = fn; } } } };
+  const info = (id) => { const m = /^s:(.*)#(\d+)$/.exec(id), f = m && G.files.find((x) => x.p === m[1]); return m ? { type: 'symbol', f, name: f.s[+m[2]][0], path: m[1] } : { type: 'file' }; };
+  const context = { document: { createElement: () => ({}), head: { appendChild() {} } }, window: { Floorplan: { graph: G, h, hk: h, info, addPanelSection: (kind, fn) => { section = fn; } } } };
   vm.runInNewContext(`${EXT_SRC}\n${fs.readFileSync(path.join(SKILL, 'assets', 'ui', '28-calls.js'), 'utf8')}`, context);
   return section && section(item);
 }
@@ -766,11 +809,55 @@ test('the side panel of a declaration lists what uses it, what it uses, and the 
   assert.match(html, /data-call-test="[^"]*cart\.spec\.ts/);
   assert.equal(panelOf(graph, 'f:src/cart.ts'), '');
   assert.equal(panelOf(graph, leafId(graph, 'src/types.ts', 'Item')), '');
-  assert.equal(panelOf({ ...graph, calls: undefined }, 'f:src/cart.ts'), null, 'nothing is added without call links');
+  const { calls: gone, ...rest } = graph;
+  assert.equal(panelOf({ ...rest, meta: { ...graph.meta, calls: { on: false, why: 'none' } } }, 'f:src/cart.ts'), null, 'nothing is added without call links');
   // a name is free text
   const G = structuredClone(graph);
   G.files.find((f) => f.p === 'src/money.ts').s.forEach((s) => { s[0] = '<img src=x onerror=alert(1)>'; });
   assert.doesNotMatch(panelOf(G, leafId(G, 'src/cart.ts', 'Cart.total')).html, /<img/);
+});
+
+test('a declaration in a file whose links may be incomplete says so, on the panel and in query.mjs', posix, () => {
+  const root = toyShop({ ...ARCH, nodes: [...ARCH.nodes, { id: 'shop.py', parent: 'shop', label: 'Jobs', lane: 'app', summary: 'Jobs.', paths: ['jobs/**'] }] }, { 'jobs/run.py': 'def run():\n    pass\n', 'jobs/old.js': 'export const old = 1;\n' });
+  try {
+    const missing = (g, p, name) => { const r = query(root, 'show', leafId(g, p, name)); return ['callers', 'callees', 'callsMissing'].filter((k) => k in r).map((k) => (k === 'callsMissing' ? r[k] : k)); };
+    assert.deepEqual(missing(readGraph(root), 'src/tiny.ts', 'ping'), ['off']);
+    assert.equal(calls(root).code, 0);
+    fs.writeFileSync(path.join(root, 'src/money.ts'), `export const first = () => 1;\n${TOY['src/money.ts']}`);
+    run('refresh.mjs', root, '--no-claude-md');
+    const g = readGraph(root), NOTE = /call links of this file are out of date or missing, and running calls\.mjs/;
+    assert.ok(g.meta.calls.unknown.includes('src/cart.ts') && !g.meta.calls.unknown.includes('src/tiny.ts'));
+    assert.deepEqual(missing(g, 'src/money.ts', 'format'), ['unknown']);
+    assert.deepEqual(missing(g, 'src/cart.ts', 'Cart.total'), ['unknown'], 'a file that called into it');
+    assert.deepEqual(missing(g, 'src/tiny.ts', 'ping'), ['callers', 'callees']);
+    assert.deepEqual([missing(g, 'jobs/run.py', 'run'), missing(g, 'jobs/old.js', 'old')], [['none'], ['none']]);
+    assert.match(panelOf(g, leafId(g, 'src/money.ts', 'format')).html, NOTE);
+    const total = panelOf(g, leafId(g, 'src/cart.ts', 'Cart.total')).html;
+    assert.match(total, NOTE);
+    assert.match(total, /<h3>Called from <span/, 'what is known is still listed');
+    assert.doesNotMatch(panelOf(g, leafId(g, 'src/tiny.ts', 'pong')).html, NOTE);
+    assert.deepEqual([panelOf(g, leafId(g, 'jobs/run.py', 'run')), panelOf(g, leafId(g, 'jobs/old.js', 'old'))], ['', '']);
+    // also when no link at all is left
+    assert.match(panelOf({ ...g, calls: [] }, leafId(g, 'src/money.ts', 'format')).html, NOTE);
+  } finally { cleanup(root); }
+});
+
+test('a long list shows forty rows and a button for the rest', posix, () => {
+  const G = greetWith(Array.from({ length: 64 }, (_, i) => `part${i}`), Array.from({ length: 63 }, (_, i) => [i, 63])), { html, bind } = panelOf(G, 's:src/greet.ts#63');
+  const [shown, rest] = html.split('<div class="calls-rest" hidden>'), rowsIn = (s) => s.match(/class="row"/g).length;
+  assert.deepEqual([rowsIn(shown), rowsIn(rest)], [40, 23]);
+  assert.match(shown, /<button type="button" class="more calls-more" data-calls-more>Show 23 more<\/button>$/);
+  let removed = false;
+  const button = { nextElementSibling: { hidden: true }, remove() { removed = true; } };
+  bind({ querySelectorAll: (q) => (q === '[data-calls-more]' ? [button] : []) });
+  button.onclick();
+  assert.deepEqual([button.nextElementSibling.hidden, removed], [false, true]);
+});
+
+test('a count that is not a number stays text on the panel and out of the lines', posix, async () => {
+  const G = greetWith(['a', 'b'], [[0, 1, '9<img src=x>']]);
+  assert.doesNotMatch(panelOf(G, 's:src/greet.ts#1').html, /<img/);
+  assert.deepEqual(callLines(await board(openPage(shop, { G }), 'f:src/greet.ts')).map((e) => e.w), [0]);
 });
 
 test('graph.calls holds paths and numbers only, in every copy of the map', posix, () => {

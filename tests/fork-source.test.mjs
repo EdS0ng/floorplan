@@ -441,13 +441,30 @@ test('markup, a reordering character and a hostile file name stay text', async (
   assert.equal(html.match(/<\/pre>/g).length, 1);
   assert.equal(copied(html), `export const x = 1; // ${MARKUP}[U+202E]\n`);
   assert.match(html, /aria-label="Code of web\/a&#39;&amp;#b\.ts"/);
-  const [offline] = panelOf({}).sections(id);
-  assert.match(offline.html, /href="vscode:\/\/file\/[^"<>']*:1"/);
 });
 
-test('without the server: the editor link and no request; no lanes or a blueprint: no section at all', () => {
+test('a file has its code at the end of the panel, in a low box that lets go of the wheel, and a declaration at the top', () => {
+  const panel = panelOf({ reply: fromServer }), [file] = panel.sections('f:web/kite.ts'), [leaf] = panel.sections(idOf('web/kite.ts', 'fly'));
+  assert.deepEqual([!!file.top, leaf.top], [false, true]);
+  assert.ok(file.html.includes('cv-file') && !leaf.html.includes('cv-file'));
+  assert.match(panel.css, /\.cv-file \.cv-box \{ max-height: [^}]*240px/);
+  assert.doesNotMatch(panel.css, /overscroll-behavior/);
+  assert.match(panel.css, /\.cv-box pre \{[^}]*font-variant-ligatures: none/);
+});
+
+test('the byte order mark a file starts with is not shown, and every other invisible character is', async () => {
+  const panel = panelOf({ reply: fromServer });
+  assert.equal(copied((await panel.shown('f:web/bom.ts')).html), 'export const bom = 1;\n');
+  assert.equal(copied((await panel.shown(idOf('web/bom.ts', 'bom'))).html), 'export const bom = 1;\n');
+  const reply = (from) => answer({ path: 'web/kite.ts', from, to: from + 1, total: 9, lines: ['\uFEFFa\uFEFF', '\uFEFFb'], cut: false, long: 0, changed: false });
+  assert.equal(copied((await panelOf({ reply: reply(1) }).shown('f:web/kite.ts')).html), 'a[U+FEFF]\n[U+FEFF]b\n');
+  assert.equal(copied((await panelOf({ reply: reply(2) }).shown('f:web/kite.ts')).html), '[U+FEFF]a[U+FEFF]\n[U+FEFF]b\n');
+});
+
+test('without the server: a sentence and no request; no lanes or a blueprint: no section at all', () => {
   const panel = panelOf({}), [s] = panel.sections(idOf('web/kite.ts', 'fly'));
-  assert.match(s.html, /<h3>Code<\/h3><a class="btn soft" href="vscode:\/\/file\/[^"]*web\/kite\.ts:4">Open in editor<\/a>/);
+  assert.match(s.html, /<h3>Code<\/h3><p class="cv-s">To read the code here, ask/);
+  assert.doesNotMatch(s.html, /<a |Open in editor/, 'the panel has that link already');
   assert.ok(!s.bind);
   assert.deepEqual(panel.asked, []);
   // an exported copy never asks, even inside a page that has a server of its own

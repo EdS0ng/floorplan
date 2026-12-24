@@ -149,7 +149,17 @@ There is no link:
 - when a name could mean more than one declaration: a static and an instance method with the same name in one class, or the same name in the same place of two packages without a `name`;
 - from or to a file with a line separator (U+2028, U+2029) or a carriage return alone in it. TypeScript counts those as line ends, and Floorplan doesn't.
 
-The page draws the links of a file on its board with technical detail on, and lists them in the side panel of a declaration as "Called from", "Calls" and "Called from tests". Lines from tests are not drawn. A board gets at most 100 lines between cards, for at most 40 declarations, those with the most links first. `query.mjs show <declaration>` returns `callers` and `callees`, each with a `count`.
+The page draws the links of a file on its board with technical detail on, and lists them in the side panel of a declaration as "Called from", "Calls" and "Called from tests". Lines from tests are not drawn. A board gets at most 100 lines for call links, between at most 40 declarations: the lines that stand for the most uses first. The page says how many declarations it left out for that. Where a call line and an import line join the same two cards, only the call line is drawn. The side panel says so when the links of a file may be incomplete.
+
+`query.mjs show <declaration>` returns `callers` and `callees`, each with a `count`. When they are not known, both are left out and `callsMissing` says why:
+
+| `callsMissing` | meaning |
+|---|---|
+| `unknown` | the file is one of `meta.calls.unknown`, below: some of its links may be missing until `calls.mjs` runs again |
+| `none` | the file isn't TypeScript or TSX, so it has no call links |
+| `off` | call links are off for the whole map: `meta.calls.why` says why |
+
+A map without lanes has none of the three fields.
 
 In `graph.json`, `calls` holds one row per link. It is not part of `links`, and is there only when call links are on:
 
@@ -191,7 +201,7 @@ CALLS  1,204 call links between declarations, 310 of them from test files · 2 f
 
 A build uses a link only when both of its files, and every `tsconfig.json`, still have the same hash. A link between two files that don't import each other directly goes through something in between, such as an `index.ts` that exports names again. It is used only when no file that the first one imports has changed. This is a best effort: a change further away can still leave a link that no longer holds, or one that is missing. Running `calls.mjs` again is what makes the links exact.
 
-`calls.mjs` reads the project of each TypeScript file: the nearest folder above it with a `tsconfig.json`. The indexer runs only when one of the hashes, the list of files or the list of projects changed since. `--force` runs it anyway, which is worth it after installing packages. It exits 0 when there is nothing to do, such as no indexer, and 1 when the indexer fails, takes too long (`--timeout <seconds>`, 600 when left out) or reads nothing in one of the projects. A failure leaves the last calls.json as it was.
+`calls.mjs` reads the project of each TypeScript file: the nearest folder above it with a `tsconfig.json`. The indexer runs only when one of the hashes, the list of files or the list of projects changed since. `--force` runs it anyway, which is worth it after installing packages. It exits 0 when there is nothing to do, such as no indexer, and 1 when the indexer fails, takes too long (`--timeout <seconds>`, 600 when left out) or names an error and reads nothing in one of the projects. A `tsconfig.json` that is valid and covers no file is a warning. A failure leaves the last calls.json as it was.
 
 The indexer is looked for on `PATH`. A copy in the project's own `node_modules/.bin` is used only with `--project-indexer`, which is for a person to pass: the project decides what that program is. Unattended mode refuses the flag, and a copy that git keeps in the project is never run.
 

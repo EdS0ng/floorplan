@@ -1,21 +1,22 @@
 // Code (fp2): the code of the selected file or declaration, in the side panel. The map holds no source text: the map's
 // server reads the file as it is on disk now (GET /api/source, assets/source.mjs) each time the panel shows one. Without
-// the server there is nothing to ask, so the section is a link to the editor, and an exported copy, which has no such
-// link, gets no section. Only on a map whose architecture.json declares "lanes". Talks to the viewer only through
+// the server there is nothing to ask, so the section says how to get one, and an exported copy, which can't have one,
+// gets no section. A declaration has it at the top of the panel, and a file, whose lists matter more, at the end. Only on a map whose architecture.json declares "lanes". Talks to the viewer only through
 // window.Floorplan.
 (() => {
   const SC = window.Floorplan;
   if (!SC || !SC.graph.meta.model || SC.graph.meta.blueprint) return;
   const S = SC.exported ? null : window.FLOORPLAN_SERVER;
-  const { h, hk, plural } = SC;
+  const { h, plural } = SC;
   const WINDOW = 40; // lines shown for an export whose last line the map doesn't know
 
   const style = document.createElement('style');
   // the numbers are drawn by the style sheet, so they are never part of what a person selects and copies
   style.textContent = `
-    .cv-box { max-height: min(52vh, 460px); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--hair); border-radius: 12px; background: var(--surface); }
+    .cv-box { max-height: min(52vh, 460px); overflow: auto; border: 1px solid var(--hair); border-radius: 12px; background: var(--surface); }
+    .cv-file .cv-box { max-height: min(40vh, 240px); }
     .cv-box:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
-    .cv-box pre { margin: 0; padding: 8px 0; width: max-content; min-width: 100%; font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: var(--text); white-space: pre; tab-size: 2; cursor: text; }
+    .cv-box pre { margin: 0; padding: 8px 0; width: max-content; min-width: 100%; font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: var(--text); font-variant-ligatures: none; white-space: pre; tab-size: 2; cursor: text; }
     .cv-l::before { content: attr(data-n); display: inline-block; position: sticky; left: 0; width: calc(var(--cv-w) * 1ch + 20px); padding-right: 10px; margin-right: 8px; text-align: right; color: var(--text-3); background: var(--surface); user-select: none; -webkit-user-select: none; }
     .cv-s { margin: 8px 0 0; color: var(--text-3); font-size: 12.5px; line-height: 1.5; }
     .cv-sec .callout { margin: 0 0 10px; }
@@ -25,7 +26,7 @@
   /** What to show for an item of the map: its file and lines, or null when it is neither a file nor a declaration. */
   function target(id) {
     const i = SC.info(id);
-    if (i.type === 'file' || i.type === 'module') return { path: i.f.p, from: 1 };
+    if (i.type === 'file' || i.type === 'module') return { path: i.f.p, from: 1, whole: true };
     if (i.type !== 'symbol') return null;
     const [, , line, , , end] = i.s;
     return { path: i.f.p, from: line, to: end || line + WINDOW - 1, open: !end };
@@ -48,7 +49,8 @@
   function codeHTML(t, r) {
     const stale = r.changed ? `<div class="callout">${h('This file has changed since the map was built, so these may not be the right lines. Ask Claude or Codex to update the floorplan.')}</div>` : '';
     if (!r.lines.length) return stale + say(r.total ? `The file now ends at line ${r.total}, before this part.` : 'This file is empty.');
-    const code = r.lines.map((line, i) => `<span class="cv-l" data-n="${r.from + i}">${h(line)}\n</span>`).join('');
+    const text = (line, i) => (r.from + i === 1 ? line.replace(/^\uFEFF/, '') : line); // the mark some editors start a file with is no text
+    const code = r.lines.map((line, i) => `<span class="cv-l" data-n="${r.from + i}">${h(text(line, i))}\n</span>`).join('');
     const notes = [`${lineRange(r.from, r.to)} of ${r.total}.`];
     if (r.cut) notes.push('The rest is too long to show here. Open the file in your editor to read on.');
     if (r.long) notes.push(`${plural(r.long, 'long line')} cut short.`);
@@ -69,14 +71,12 @@
   SC.addPanelSection('item', (id) => {
     const t = target(id);
     if (!t) return '';
-    const section = (html) => `<div class="sec cv-sec"><h3>Code</h3>${html}</div>`;
-    if (!S) {
-      const url = SC.editorUrl(t.path, t.from);
-      return url ? { top: true, html: section(`<a class="btn soft" href="${hk(url)}">${SC.iconI('open')}Open in editor</a>${say('To read the code here, ask Claude or Codex to open the floorplan.')}`) } : '';
-    }
+    const top = !t.whole, section = (html) => `<div class="sec cv-sec${top ? '' : ' cv-file'}"><h3>Code</h3>${html}</div>`;
+    // the panel has a link to the editor already, except in an exported copy
+    if (!S) return SC.editorUrl(t.path, t.from) ? { top, html: section(say('To read the code here, ask Claude or Codex to open the floorplan.')) } : '';
     const key = JSON.stringify(t), shown = last.key === key ? last.html : '';
     return {
-      top: true,
+      top,
       html: section(`<div data-code>${shown || say('Reading the file…')}</div>`),
       // a reply that comes after the panel has moved on is dropped
       bind: async (el) => {

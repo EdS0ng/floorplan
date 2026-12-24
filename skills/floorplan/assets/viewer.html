@@ -856,6 +856,7 @@ const setRecentShown = (on) => { recentShown = on; store.set('recent-hl', on); d
 document.body.classList.toggle('no-recent', !recentShown);
 const Leaf = floorplanLeaves(); // fp2: reads the declarations in f.s (assets/leaves-ext.js)
 const Calls = floorplanCalls(G); // fp2: reads the links between them (assets/calls-ext.js)
+const cardFor = (item) => Leaf.card(item, { files, routes }); // fp2: the card to show for a test file or a handler, which have none of their own
 const symOf = (item) => { const m = /^s:(.*)#(\d+)$/.exec(item); const f = files.get(m[1]); return { f, s: f.s[+m[2]] }; };
 function humanize(s) { s = s.replace(/[_\-.]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
 
@@ -999,7 +1000,7 @@ function buildView(container) {
     else if (pa.item && pb.outside) add(pa.item, conn('out', pb.outside), l);
     else if (pa.outside && pb.item) add(conn('in', pa.outside), pb.item, l);
   }
-  if (isFile && technical() && state.kinds.call) Calls.draw(container.slice(2), { has: (x) => ctx.vis.has(x), outside: (p) => project('f:' + p, ctx)?.outside, conn, add }); // fp2
+  const cut = isFile && technical() && state.kinds.call ? Calls.draw(container.slice(2), { has: (x) => ctx.vis.has(x), outside: (p) => project('f:' + p, ctx)?.outside, conn, add, lines: agg }) : new Set(); // fp2
   const edges = [...agg.values()];
   let hidden = 0;
   if (isFile && visible.length > 22) {
@@ -1008,7 +1009,7 @@ function buildView(container) {
     hidden = visible.length - keep.length;
     visible.length = 0; visible.push(...keep);
   }
-  return { container, visible, connectors: [...connectors.values()], edges, hidden };
+  return { container, visible, connectors: [...connectors.values()], edges, hidden, cut: [...cut].filter((x) => !visible.includes(x)).length }; // fp2: cut
 }
 
 // ======================= cards =======================
@@ -1482,7 +1483,7 @@ function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   let v = p.get('v') || 'root', s = p.get('s');
   if (v !== 'root' && !parentOf.has(v)) v = 'root';
-  if (s && !parentOf.has(s) && !s.startsWith('x:') && !s.startsWith('m:')) s = null;
+  if (s && !parentOf.has(cardFor(s)) && /* fp2 */ !s.startsWith('x:') && !s.startsWith('m:')) s = null;
   return { v, s };
 }
 window.addEventListener('popstate', () => { const { v, s } = readHash(); go(v, { select: s, push: false }); });
@@ -1516,8 +1517,8 @@ function open(item) {
 function up() { if (state.container === 'root') return; closeSheet(); const from = state.container; go(parentOf.get(from) || 'root', { select: from }); }
 function reveal(item) {
   if (item === 'root') return go('root');
-  const container = parentOf.get(item) || 'root';
-  go(container, { select: item, after: () => { const g = state.chipEls.get(item); if (g) { g.classList.remove('flash'); void g.getBBox(); g.classList.add('flash'); centerOn(item); } } });
+  const card = cardFor(item), container = parentOf.get(card) || 'root'; // fp2: card
+  go(container, { select: item, after: () => { const g = state.chipEls.get(card); if (g) { g.classList.remove('flash'); void g.getBBox(); g.classList.add('flash'); centerOn(card); } } });
 }
 /** Moves the map just far enough that a box isn't hidden behind the top bar or the sheet; the zoom and everything else stay as they are. */
 function bringIntoView(item) {
@@ -1545,7 +1546,7 @@ function select(sel) {
   if (sel && isPhone() && document.body.classList.contains('no-panel')) { setPanel(true); if (typeof sel === 'string') bringIntoView(sel); }
 }
 function applySelection() {
-  const sel = state.selected;
+  const sel = state.chipEls?.has(state.selected) ? state.selected : cardFor(state.selected); // fp2
   svg.classList.remove('dim');
   for (const g of state.chipEls?.values() || []) g.classList.remove('sel', 'hl');
   for (const { g, pg } of state.edgeEls?.values() || []) { g.classList.remove('hl'); pg.classList.remove('hl'); }
@@ -1572,7 +1573,7 @@ function renderContext() {
   const kind = state.container === 'root' ? 'Overview' : i.type === 'node' ? i.kind.charAt(0).toUpperCase() + i.kind.slice(1) : i.type === 'dir' ? 'Folder' : i.type === 'file' ? 'File' : i.type;
   const badge = state.container === 'root' ? '' : `<span class="ico" style="--c:${colorOf(i)}">${icon(iconKey(i))}</span>`;
   const model = modelWords(i.n); // fp2
-  $('#context').innerHTML = `<div class="k">${badge}${h(kind)}${model ? ` · ${h(model)}` : ''}</div><h1>${h(i.name)}</h1>${i.desc ? `<p class="cd" id="ctx-desc">${h(i.desc)}</p>` : ''}${state.view?.hidden ? `<p class="cx" style="color:var(--text-3);font-size:12.5px;margin-top:8px">${state.view.hidden} ${Leaf.words(i.f).hidden /* fp2 */} listed in the details panel.</p>` : ''}${i.desc ? '<button type="button" class="ctx-more" aria-controls="ctx-desc" hidden></button>' : ''}`;
+  $('#context').innerHTML = `<div class="k">${badge}${h(kind)}${model ? ` · ${h(model)}` : ''}</div><h1>${h(i.name)}</h1>${i.desc ? `<p class="cd" id="ctx-desc">${h(i.desc)}</p>` : ''}${state.view?.hidden ? `<p class="cx" style="color:var(--text-3);font-size:12.5px;margin-top:8px">${h(Leaf.left(i.f, state.view)) /* fp2 */}</p>` : ''}${i.desc ? '<button type="button" class="ctx-more" aria-controls="ctx-desc" hidden></button>' : ''}`;
   foldContext();
 }
 /** On a phone the description folds to one line; the More / Less toggle shows only when there's more to read, and the choice is remembered on this device. */
@@ -1771,7 +1772,7 @@ function itemPanel(item, viaConnector) {
   let html = `<div class="sec">${header(i)}`;
   const actions = [];
   if (drillable(item) && state.container !== item) actions.push(`<button class="btn soft" data-open="${hk(item)}">${iconI('drill')}Open</button>`);
-  if (viaConnector || (parentOf.get(item) !== state.container && state.container !== item)) actions.push(`<button class="btn soft" data-go="${hk(item)}">Show on map</button>`);
+  if (viaConnector || (parentOf.get(cardFor(item) /* fp2 */) !== state.container && state.container !== item)) actions.push(`<button class="btn soft" data-go="${hk(item)}">Show on map</button>`);
   if (i.type === 'node' || i.type === 'dir') {
     const n = i.n, s = statsOf(item);
     if (n?.details) html += n.details.split(/\n\n+/).map((p) => `<p class="pd" style="margin-top:8px">${h(p)}</p>`).join('');
@@ -1808,7 +1809,7 @@ function itemPanel(item, viaConnector) {
     html += listSec('Used by', inL.map((l) => rowL(l, l.a)));
     html += listSec('Depends on', outL.map((l) => rowL(l, l.b)));
     const handlers = new Set((routesByFile.get(f.p) || []).map((ri) => routes[ri].h));
-    if (technical()) html += listSec(Leaf.words(f).list, (f.s || []).map((s, k) => [s, k]).filter(([s]) => !handlers.has(s[0])).map(([s, k]) => `<a class="row" ${parentOf.has(`s:${f.p}#${k}`) ? `data-go="s:${hk(f.p)}#${k}"` : ''}><span class="dot" style="background:var(--n-symbol)"></span><span class="rt"><div class="rn" style="font-family:var(--mono);font-size:12px">${h(s[0])}</div>${s[4] ? `<div class="rd">${h(s[4])}</div>` : ''}</span><span class="rc">${h(s[1])} · ${Leaf.where(s)}</span></a>`), undefined, Leaf.words(f).max); // fp2: Leaf
+    if (technical()) html += listSec(Leaf.words(f).list, (f.s || []).map((s, k) => [s, k]).filter(([s]) => !handlers.has(s[0])).map(([s, k]) => `<a class="row" ${parentOf.has(`s:${f.p}#${k}`) ? `data-go="s:${hk(f.p)}#${k}"` : ''}><span class="dot" style="background:var(--n-symbol)"></span><span class="rt"><div class="rn" style="font-family:var(--mono);font-size:12px">${h(s[0])}</div>${s[4] ? `<div class="rd">${h(s[4])}</div>` : ''}</span><span class="rc">${h(s[1])} · ${h(Leaf.where(s))}</span></a>`), undefined, Leaf.words(f).max); // fp2: Leaf
   } else if (i.type === 'route') {
     const r = i.r, url = editorUrl(r.f, r.l);
     html += pathBox(`${r.m} ${r.p}`);
@@ -1854,7 +1855,7 @@ const index = [
   ...G.nodes.map((n) => ({ id: 'n:' + n.id, name: n.label, desc: n.summary || '', path: n.id, kind: n.kind, w: 4 })),
   ...G.files.filter((f) => !f.t).map((f) => ({ id: 'f:' + f.p, name: f.name, desc: f.d || '', path: f.p, kind: 'file', w: 3 })), // fp2: test files are not in the search
   ...routes.map((r, i) => ({ id: 'r:' + i, name: r.name, desc: r.d || '', path: `${r.m} ${r.p}`, kind: 'route', w: 3 })),
-  ...G.files.flatMap((f) => (f.s || []).map((s, i) => ({ id: `s:${f.p}#${i}`, name: s[0], desc: s[4] || '', path: f.p, kind: symIcon(s[1]), w: 1 }))).filter((x) => parentOf.has(x.id)),
+  ...G.files.flatMap((f) => (f.s || []).map((s, i) => ({ id: `s:${f.p}#${i}`, name: s[0], desc: s[4] || '', path: f.p, kind: symIcon(s[1]), w: Leaf.weight(s), word: Leaf.word(s) }))).filter((x) => parentOf.has(x.id)), // fp2: Leaf
 ];
 const pal = $('#palette'), sInput = $('#search'), sRes = $('#results');
 let sActive = 0, sItems = [];
@@ -1880,7 +1881,7 @@ function runSearch() {
   sRes.innerHTML = sItems.map((it, i) => {
     const ii = info(it.id);
     const ic = it.kind === 'route' ? `<span class="method" style="--m:${methodVar(ii.r.m)}">${h(ii.r.m)}</span>` : `<span class="ico" style="--c:${colorOf(ii)}">${icon(iconKey(ii))}</span>`;
-    return `<div class="r${i === 0 ? ' active' : ''}" data-i="${i}">${ic}<span class="rt"><div class="rn">${h(it.name)}</div><div class="rd">${h(it.desc || it.path)}</div></span><span class="rk">${h(it.kind === 'route' ? ii.r.p : it.kind)}</span></div>`;
+    return `<div class="r${i === 0 ? ' active' : ''}" data-i="${i}">${ic}<span class="rt"><div class="rn">${h(it.name)}</div><div class="rd">${h(it.desc || it.path)}</div></span><span class="rk">${h(it.kind === 'route' ? ii.r.p : it.word || it.kind) /* fp2: word */}</span></div>`;
   }).join('') || '<div class="empty">No matches</div>';
   sRes.querySelectorAll('.r').forEach((r) => { r.addEventListener('mousedown', (ev) => { ev.preventDefault(); pick(+r.dataset.i); }); r.addEventListener('mousemove', () => setActive(+r.dataset.i)); });
 }
